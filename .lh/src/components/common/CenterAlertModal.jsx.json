@@ -1,0 +1,18 @@
+{
+    "sourceFile": "src/components/common/CenterAlertModal.jsx",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1796964321059,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1796964321059,
+            "name": "Commit-0",
+            "content": "import React from 'react';\r\nimport { AlertCircle, CheckCircle2, X } from 'lucide-react';\r\n\r\nexport default function CenterAlertModal({ alertData, onClose }) {\r\n  if (!alertData) return null;\r\n\r\n  const isError = alertData.type === 'error';\r\n\r\n  return (\r\n    <div className=\"fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4\">\r\n      <div className=\"bg-zinc-900 border border-zinc-700 text-zinc-100 rounded-2xl w-full max-w-sm p-5 shadow-2xl text-center animate-in fade-in zoom-in-95 duration-150\">\r\n        <div className=\"flex justify-end\">\r\n          <button\r\n            onClick={onClose}\r\n            className=\"p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer\"\r\n          >\r\n            <X className=\"w-4 h-4\" />\r\n          </button>\r\n        </div>\r\n\r\n        <div\r\n          className={`w-12 h-12 mx-auto mb-3 rounded-2xl flex items-center justify-center ${\r\n            isError ? 'bg-rose-500/15 text-rose-400' : 'bg-emerald-500/15 text-emerald-400'\r\n          }`}\r\n        >\r\n          {isError ? (\r\n            <AlertCircle className=\"w-6 h-6\" />\r\n          ) : (\r\n            <CheckCircle2 className=\"w-6 h-6\" />\r\n          )}\r\n        </div>\r\n\r\n        <h3 className=\"font-bold text-base text-white\">\r\n          {alertData.title || (isError ? 'Notice' : 'Success')}\r\n        </h3>\r\n        <p className=\"text-xs text-zinc-300 mt-2 leading-relaxed\">{alertData.message}</p>\r\n\r\n        <button\r\n          onClick={onClose}\r\n          className=\"mt-5 w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold transition cursor-pointer\"\r\n        >\r\n          OK, Got it\r\n        </button>\r\n      </div>\r\n    </div>\r\n  );\r\n}"
+        }
+    ]
+}

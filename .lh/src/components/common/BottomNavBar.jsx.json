@@ -1,0 +1,18 @@
+{
+    "sourceFile": "src/components/common/BottomNavBar.jsx",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1796960520728,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1796960520728,
+            "name": "Commit-0",
+            "content": "import React from 'react';\r\nimport { Home, Search, Bookmark, Quote } from 'lucide-react';\r\n\r\nexport default function BottomNavBar({\r\n  activeNav,\r\n  onSelectHome,\r\n  onSelectSearch,\r\n  onSelectBookmarks,\r\n  onSelectQuoteStudio,\r\n}) {\r\n  const items = [\r\n    { id: 'home', label: 'Home', icon: Home, onClick: onSelectHome },\r\n    { id: 'search', label: 'Search', icon: Search, onClick: onSelectSearch },\r\n    { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark, onClick: onSelectBookmarks },\r\n    { id: 'quotes', label: 'Quote Studio', icon: Quote, onClick: onSelectQuoteStudio },\r\n  ];\r\n\r\n  return (\r\n    <nav className=\"fixed bottom-0 inset-x-0 z-30 bg-[#1B110B]/95 backdrop-blur-md border-t border-[#6B4423]/50 text-[#F5EBD6]\">\r\n      <div className=\"max-w-lg mx-auto px-4 py-2 grid grid-cols-4 gap-1\">\r\n        {items.map((item) => {\r\n          const Icon = item.icon;\r\n          const isActive = activeNav === item.id;\r\n          return (\r\n            <button\r\n              key={item.id}\r\n              onClick={item.onClick}\r\n              className={`flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${\r\n                isActive ? 'text-[#E5B869]' : 'text-[#F5EBD6]/60 hover:text-[#F5EBD6]'\r\n              }`}\r\n            >\r\n              <Icon className=\"w-5 h-5 mb-0.5\" />\r\n              <span className=\"text-[10px] font-semibold\">{item.label}</span>\r\n            </button>\r\n          );\r\n        })}\r\n      </div>\r\n    </nav>\r\n  );\r\n}"
+        }
+    ]
+}

@@ -1,0 +1,18 @@
+{
+    "sourceFile": "src/config/themes.js",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1797009102627,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1797009102627,
+            "name": "Commit-0",
+            "content": "export const READER_THEMES = {\r\n  day: {\r\n    id: 'day',\r\n    name: 'Day',\r\n    bg: '#F4F4F5',\r\n    pageBg: '#FFFFFF',\r\n    text: '#18181B',\r\n    uiBg: '#FFFFFF',\r\n    border: '#E4E4E7',\r\n    accent: '#18181B',\r\n  },\r\n  night: {\r\n    id: 'night',\r\n    name: 'Night',\r\n    bg: '#050507',\r\n    pageBg: '#0E0E12',\r\n    text: '#E4E4E7',\r\n    uiBg: '#121216',\r\n    border: '#27272A',\r\n    accent: '#F59E0B',\r\n  },\r\n  eyecare: {\r\n    id: 'eyecare',\r\n    name: 'EyeCare',\r\n    bg: '#EDE4D3',\r\n    pageBg: '#F6EFE0',\r\n    text: '#3E2F1C',\r\n    uiBg: '#E6DAC3',\r\n    border: '#D1C0A1',\r\n    accent: '#9A5B25',\r\n  },\r\n  color: {\r\n    id: 'color',\r\n    name: 'Color',\r\n    bg: '#E0F2FE',\r\n    pageBg: '#F0F9FF',\r\n    text: '#0C4A6E',\r\n    uiBg: '#E0F2FE',\r\n    border: '#BAE6FD',\r\n    accent: '#0284C7',\r\n  },\r\n};\r\n\r\nexport const COLOR_THEME_PRESETS = [\r\n  { id: 'sky', label: 'Sky Mist', bg: '#E0F2FE', pageBg: '#F0F9FF', text: '#0C4A6E', uiBg: '#E0F2FE', border: '#BAE6FD', accent: '#0284C7' },\r\n  { id: 'mint', label: 'Sage Mint', bg: '#DCFCE7', pageBg: '#F0FDF4', text: '#14532D', uiBg: '#DCFCE7', border: '#BBF7D0', accent: '#16A34A' },\r\n  { id: 'lavender', label: 'Soft Lilac', bg: '#F3E8FF', pageBg: '#FAF5FF', text: '#3B0764', uiBg: '#F3E8FF', border: '#E9D5FF', accent: '#9333EA' },\r\n  { id: 'rose', label: 'Warm Blush', bg: '#FFE4E6', pageBg: '#FFF1F2', text: '#881337', uiBg: '#FFE4E6', border: '#FECDD3', accent: '#E11D48' },\r\n];"
+        }
+    ]
+}

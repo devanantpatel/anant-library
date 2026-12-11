@@ -1,0 +1,34 @@
+{
+    "sourceFile": "vite.config.js",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 4,
+            "patches": [
+                {
+                    "date": 1796964268225,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                },
+                {
+                    "date": 1796968438074,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,8 +4,11 @@\n \n export default defineConfig({\n   plugins: [react(), tailwindcss()],\n   server: {\n+    allowedHosts: [\n+      'quiet-meals-read.loca.lt'\n+    ]\n     proxy: {\n       '/proxy-gutenberg': {\n         target: 'https://www.gutenberg.org',\n         changeOrigin: true,\n"
+                },
+                {
+                    "date": 1796968739067,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,11 +4,9 @@\n \n export default defineConfig({\n   plugins: [react(), tailwindcss()],\n   server: {\n-    allowedHosts: [\n-      'quiet-meals-read.loca.lt'\n-    ]\n+  \n     proxy: {\n       '/proxy-gutenberg': {\n         target: 'https://www.gutenberg.org',\n         changeOrigin: true,\n"
+                },
+                {
+                    "date": 1796968745449,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,9 +4,9 @@\n \n export default defineConfig({\n   plugins: [react(), tailwindcss()],\n   server: {\n-  \n+\n     proxy: {\n       '/proxy-gutenberg': {\n         target: 'https://www.gutenberg.org',\n         changeOrigin: true,\n"
+                },
+                {
+                    "date": 1796968766743,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,9 +4,8 @@\n \n export default defineConfig({\n   plugins: [react(), tailwindcss()],\n   server: {\n-\n     proxy: {\n       '/proxy-gutenberg': {\n         target: 'https://www.gutenberg.org',\n         changeOrigin: true,\n"
+                }
+            ],
+            "date": 1796964268225,
+            "name": "Commit-0",
+            "content": "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nimport tailwindcss from '@tailwindcss/vite';\n\nexport default defineConfig({\n  plugins: [react(), tailwindcss()],\n  server: {\n    proxy: {\n      '/proxy-gutenberg': {\n        target: 'https://www.gutenberg.org',\n        changeOrigin: true,\n        followRedirects: true,\n        rewrite: (path) => path.replace(/^\\/proxy-gutenberg/, ''),\n      },\n      '/proxy-archive': {\n        target: 'https://archive.org',\n        changeOrigin: true,\n        followRedirects: true,\n        rewrite: (path) => path.replace(/^\\/proxy-archive/, ''),\n      },\n    },\n  },\n});"
+        }
+    ]
+}

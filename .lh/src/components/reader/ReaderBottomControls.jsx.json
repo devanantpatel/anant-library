@@ -1,0 +1,18 @@
+{
+    "sourceFile": "src/components/reader/ReaderBottomControls.jsx",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1797011867923,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1797011867923,
+            "name": "Commit-0",
+            "content": "import React from 'react';\r\nimport { ChevronLeft, ChevronRight } from 'lucide-react';\r\n\r\nexport default function ReaderBottomControls({\r\n  currentPage,\r\n  totalPages,\r\n  onPrevPage,\r\n  onNextPage,\r\n  theme,\r\n}) {\r\n  const progressPercent =\r\n    totalPages && totalPages > 0 ? Math.min(100, Math.round((currentPage / totalPages) * 100)) : 0;\r\n\r\n  return (\r\n    <footer\r\n      style={{ backgroundColor: theme.uiBg, color: theme.text, borderColor: theme.border }}\r\n      className=\"w-full px-2.5 sm:px-5 py-2 border-t flex items-center justify-between gap-2 shrink-0 z-40\"\r\n    >\r\n      <button\r\n        onClick={onPrevPage}\r\n        className=\"flex items-center gap-0.5 px-2.5 py-1.5 rounded-xl bg-black/10 hover:bg-black/20 text-xs font-semibold transition cursor-pointer shrink-0\"\r\n      >\r\n        <ChevronLeft className=\"w-4 h-4\" />\r\n        <span>Prev</span>\r\n      </button>\r\n\r\n      <div className=\"flex-1 min-w-0 max-w-md flex flex-col items-center gap-1\">\r\n        <div className=\"text-[11px] font-medium opacity-85 truncate\">\r\n          {totalPages\r\n            ? `Page ${currentPage} of ${totalPages} (${progressPercent}%)`\r\n            : `Sheet #${currentPage}`}\r\n        </div>\r\n        {totalPages > 0 && (\r\n          <div className=\"w-full h-1.5 rounded-full bg-black/15 overflow-hidden\">\r\n            <div\r\n              className=\"h-full bg-amber-500 transition-all duration-300\"\r\n              style={{ width: `${progressPercent}%` }}\r\n            />\r\n          </div>\r\n        )}\r\n      </div>\r\n\r\n      <button\r\n        onClick={onNextPage}\r\n        className=\"flex items-center gap-0.5 px-2.5 py-1.5 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-bold transition cursor-pointer shrink-0\"\r\n      >\r\n        <span>Next</span>\r\n        <ChevronRight className=\"w-4 h-4\" />\r\n      </button>\r\n    </footer>\r\n  );\r\n}"
+        }
+    ]
+}
