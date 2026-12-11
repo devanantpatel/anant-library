@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/proxy-gutenberg/:path*",
+      "destination": "https://www.gutenberg.org/:path*"
+    },
+    {
+      "source": "/proxy-archive/:path*",
+      "destination": "https://archive.org/:path*"
+    }
+  ]
+}

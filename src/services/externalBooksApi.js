@@ -16,7 +16,7 @@ function getCached(key) {
 }
 
 function setCached(key, data) {
-  if (!data || data.length === 0) return; // Empty results cache na karein
+  if (!data || data.length === 0) return;
   MEMORY_CACHE.set(key, data);
   try {
     sessionStorage.setItem(key, JSON.stringify(data));
@@ -128,7 +128,7 @@ export async function fetchOpenLibraryPage({ query = '', language = 'all', genre
   }
 }
 
-// 3. Internet Archive (Fixed Broad Query so it reliably returns books!)
+// 3. Internet Archive (Broad Reliable Query)
 export async function fetchInternetArchivePage({ query = '', language = 'all', genre = 'all', page = 1 } = {}) {
   const cacheKey = `ia_v2:${query}:${language}:${genre}:${page}`;
   const cached = getCached(cacheKey);
@@ -176,24 +176,31 @@ export async function fetchInternetArchivePage({ query = '', language = 'all', g
   }
 }
 
-// CORS-Safe EPUB Downloader using Local Vite Server Proxy
+// Production + Localhost CORS-Safe EPUB Downloader
 export async function downloadExternalBookBlob(epubUrl) {
-  let proxiedUrl = epubUrl;
+  let rewriteUrl = null;
 
   if (epubUrl.startsWith('https://www.gutenberg.org')) {
-    proxiedUrl = epubUrl.replace('https://www.gutenberg.org', '/proxy-gutenberg');
+    rewriteUrl = epubUrl.replace('https://www.gutenberg.org', '/proxy-gutenberg');
   } else if (epubUrl.startsWith('https://archive.org')) {
-    proxiedUrl = epubUrl.replace('https://archive.org', '/proxy-archive');
+    rewriteUrl = epubUrl.replace('https://archive.org', '/proxy-archive');
   }
 
-  const candidates = [proxiedUrl, epubUrl];
+  const serverlessProxyUrl = `/api/book-proxy?url=${encodeURIComponent(epubUrl)}`;
+
+  // Order: 1. Vercel Serverless Proxy (handles 302 redirects cleanly), 2. Rewrite path, 3. Direct URL
+  const candidates = [serverlessProxyUrl, rewriteUrl, epubUrl].filter(Boolean);
 
   for (const target of candidates) {
     try {
       const response = await fetch(target);
       if (response.ok) {
+        const contentType = response.headers.get('content-type') || '';
+        // Reject HTML error/fallback pages
+        if (contentType.includes('text/html')) continue;
+
         const blob = await response.blob();
-        if (blob && blob.size > 1000) {
+        if (blob && blob.size > 2000) {
           return blob;
         }
       }
