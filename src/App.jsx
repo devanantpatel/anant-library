@@ -288,7 +288,7 @@ export default function App() {
   return (
     <div
       style={{ backgroundColor: shelfTheme.pageBg, color: shelfTheme.cardText }}
-      className="h-screen w-full overflow-hidden flex flex-col transition-colors duration-300"
+      className="h-[100dvh] w-full overflow-hidden overscroll-none flex flex-col transition-colors duration-300"
     >
       <div className="shrink-0">
         <Navbar
