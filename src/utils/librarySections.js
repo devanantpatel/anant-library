@@ -1,11 +1,8 @@
 import { ANANT_LIBRARY_CATALOG } from '../data/anantCatalog';
 
-export const ALL_ANANT_CATEGORIES = [
-  ...new Set(ANANT_LIBRARY_CATALOG.map((b) => b.category)),
-];
-
 export function buildLibraryViewData({
   activeSection,
+  telegramBooks = [],
   offlineBooks,
   gutState,
   olState,
@@ -40,13 +37,19 @@ export function buildLibraryViewData({
     return true;
   };
 
-  const filteredCatalog = ANANT_LIBRARY_CATALOG.filter(matchesFilters);
-  const anantSections = ALL_ANANT_CATEGORIES.filter(
-    (cat) => selectedCategory === 'all' || cat === selectedCategory
-  ).map((cat) => ({
-    title: cat,
-    books: filteredCatalog.filter((b) => b.category === cat),
-  }));
+  // Merge Telegram Channel books (newest first) with static AnantLibrary catalog
+  const combinedAnantCatalog = [...telegramBooks, ...ANANT_LIBRARY_CATALOG];
+  const allAnantCategories = [
+    ...new Set(combinedAnantCatalog.map((b) => b.category || 'Community Releases')),
+  ];
+
+  const filteredCatalog = combinedAnantCatalog.filter(matchesFilters);
+  const anantSections = allAnantCategories
+    .filter((cat) => selectedCategory === 'all' || cat === selectedCategory)
+    .map((cat) => ({
+      title: cat,
+      books: filteredCatalog.filter((b) => (b.category || 'Community Releases') === cat),
+    }));
 
   const filteredMyUploads = offlineBooks.filter(matchesFilters);
   const rawMyUploadSections = [
@@ -97,7 +100,7 @@ export function buildLibraryViewData({
 
   const availableCategories =
     activeSection === 'anant'
-      ? ALL_ANANT_CATEGORIES
+      ? allAnantCategories
       : activeSection === 'myupload'
         ? rawMyUploadSections.map((s) => s.title)
         : rawOtherSections.map((s) => s.title);

@@ -8,9 +8,8 @@ const SCOPES = [
 const BACKUP_FILE_NAME = 'anantlibrary-backup.json';
 const CONNECTED_FLAG_KEY = 'anant_gdrive_connected';
 const PROFILE_STORAGE_KEY = 'anant_gdrive_profile';
+const TOKEN_STORAGE_KEY = 'anant_gdrive_token_cache';
 
-let accessToken = null;
-let tokenExpiresAt = 0;
 let tokenClient = null;
 
 export function isDriveLinked() {
@@ -25,9 +24,34 @@ export function getSavedDriveProfile() {
   }
 }
 
+function getCachedValidToken() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TOKEN_STORAGE_KEY) || 'null');
+    if (raw?.accessToken && raw?.expiresAt && Date.now() < raw.expiresAt - 60_000) {
+      return raw.accessToken;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function setCachedToken(accessToken, expiresInSec = 3500) {
+  localStorage.setItem(
+    TOKEN_STORAGE_KEY,
+    JSON.stringify({
+      accessToken,
+      expiresAt: Date.now() + Number(expiresInSec) * 1000,
+    })
+  );
+}
+
+function clearCachedToken() {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+}
+
 export function disconnectGoogleDrive() {
-  accessToken = null;
-  tokenExpiresAt = 0;
+  clearCachedToken();
   localStorage.removeItem(CONNECTED_FLAG_KEY);
   localStorage.removeItem(PROFILE_STORAGE_KEY);
   localStorage.removeItem('anant_last_cloud_sync');
@@ -73,15 +97,21 @@ export function initGoogleDriveAuth() {
   });
 }
 
+/**
+ * Connect Google Drive without triggering popup on page reloads
+ */
 export function connectGoogleDrive({ silent = false } = {}) {
   return new Promise(async (resolve, reject) => {
     try {
-      if (accessToken && Date.now() < tokenExpiresAt - 60_000) {
-        resolve(accessToken);
+      // 1. Reuse cached valid token across page reloads (no popup!)
+      const cached = getCachedValidToken();
+      if (cached) {
+        resolve(cached);
         return;
       }
 
       await initGoogleDriveAuth();
+      const savedProfile = getSavedDriveProfile();
 
       tokenClient.callback = async (response) => {
         if (response.error) {
@@ -92,20 +122,21 @@ export function connectGoogleDrive({ silent = false } = {}) {
           reject(new Error('Google Drive App Data permission not granted.'));
           return;
         }
-        accessToken = response.access_token;
-        const expiresInSec = Number(response.expires_in) || 3500;
-        tokenExpiresAt = Date.now() + expiresInSec * 1000;
+
+        setCachedToken(response.access_token, response.expires_in || 3500);
         localStorage.setItem(CONNECTED_FLAG_KEY, 'true');
 
-        if (!getSavedDriveProfile() || !silent) {
-          await fetchAndCacheUserProfile(accessToken);
+        if (!savedProfile || !silent) {
+          await fetchAndCacheUserProfile(response.access_token);
         }
 
-        resolve(accessToken);
+        resolve(response.access_token);
       };
 
+      // 2. For background sync, pass login_hint + prompt:'none' so Google NEVER opens a popup
       tokenClient.requestAccessToken({
-        prompt: silent ? '' : 'consent',
+        prompt: silent ? 'none' : 'consent',
+        ...(savedProfile?.email ? { hint: savedProfile.email } : {}),
       });
     } catch (err) {
       reject(err);
@@ -132,6 +163,7 @@ async function findBackupFileMeta(token) {
   );
 
   if (!res.ok) {
+    if (res.status === 401) clearCachedToken();
     const err = new Error(await parseGoogleApiError(res, 'Drive API Error'));
     err.status = res.status;
     throw err;
@@ -149,7 +181,7 @@ export async function backupToGoogleDrive(payloadObject, { silent = false } = {}
     existingFile = await findBackupFileMeta(token);
   } catch (err) {
     if ((err.status === 401 || err.status === 403) && !silent) {
-      accessToken = null;
+      clearCachedToken();
       token = await connectGoogleDrive({ silent: false });
       existingFile = await findBackupFileMeta(token);
     } else {
@@ -178,6 +210,7 @@ export async function backupToGoogleDrive(payloadObject, { silent = false } = {}
   });
 
   if (!res.ok) {
+    if (res.status === 401) clearCachedToken();
     throw new Error(await parseGoogleApiError(res, 'Backup upload failed'));
   }
 
@@ -202,6 +235,7 @@ export async function restoreFromGoogleDrive({ silent = false } = {}) {
   );
 
   if (!res.ok) {
+    if (res.status === 401) clearCachedToken();
     throw new Error(await parseGoogleApiError(res, 'Failed to download backup'));
   }
 

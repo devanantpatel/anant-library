@@ -24,6 +24,8 @@ export default function App() {
   const [isCloudSyncOpen, setIsCloudSyncOpen] = useState(false);
 
   const [offlineBooks, setOfflineBooks] = useState([]);
+  const [telegramBooks, setTelegramBooks] = useState([]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState('all');
@@ -49,9 +51,24 @@ export default function App() {
     setOfflineBooks(stored);
   }, []);
 
+  // Fetch published books from Telegram Channel Bridge
+  const loadTelegramCatalog = useCallback(async () => {
+    try {
+      const res = await fetch('/api/telegram-catalog');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.books)) {
+        setTelegramBooks(data.books);
+      }
+    } catch {
+      // Silently fallback to offline/static catalog when offline or on local Vite without Vercel dev
+    }
+  }, []);
+
   useEffect(() => {
     loadOfflineBooks();
-  }, [loadOfflineBooks]);
+    loadTelegramCatalog();
+  }, [loadOfflineBooks, loadTelegramCatalog]);
 
   const syncTriggerKey = offlineBooks
     .map((b) => `${b.id}-${b.isFavorite}-${b.progress || b.currentPage || 0}`)
@@ -77,6 +94,7 @@ export default function App() {
     currentSuggestions,
   } = buildLibraryViewData({
     activeSection,
+    telegramBooks,
     offlineBooks,
     ...externalLibs,
     searchQuery,
@@ -98,10 +116,16 @@ export default function App() {
     try {
       setLoadingCatalogBookId(catalogItem.id);
       const blob = await downloadExternalBookBlob(catalogItem.epubUrl);
+      const detectedFormat =
+        catalogItem.format ||
+        (blob.type === 'application/pdf' || catalogItem.epubUrl?.toLowerCase().includes('.pdf')
+          ? 'pdf'
+          : 'epub');
+
       const newId = await saveBookOffline({
         title: catalogItem.title,
         author: catalogItem.author,
-        format: 'epub',
+        format: detectedFormat,
         fileBlob: blob,
         coverUrl: catalogItem.coverUrl,
         source: catalogItem.source || 'AnantLibrary',
@@ -164,7 +188,7 @@ export default function App() {
         </div>
       )}
 
-     <SideMenuDrawer
+      <SideMenuDrawer
         isOpen={isMenuOpen}
         onClose={() => setIsMenuOpen(false)}
         activeSection={activeSection}
@@ -179,6 +203,7 @@ export default function App() {
         lastSyncedAt={cloudSync.lastSyncedAt}
         shelfTheme={shelfTheme}
       />
+
       <main className="flex-1 min-h-0 w-full overflow-hidden">
         {activeSection === 'anant' && (
           <UnifiedShelfCabinet

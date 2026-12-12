@@ -1,215 +1,182 @@
-const MEMORY_CACHE = new Map();
+// src/services/externalBooksApi.js
 
-function getCached(key) {
-  if (MEMORY_CACHE.has(key)) return MEMORY_CACHE.get(key);
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      MEMORY_CACHE.set(key, parsed);
-      return parsed;
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-  return null;
+function buildSearchText(query, genre) {
+  const parts = [];
+  if (query?.trim()) parts.push(query.trim());
+  if (genre && genre !== 'all') parts.push(genre.trim());
+  return parts.join(' ').trim();
 }
 
-function setCached(key, data) {
-  if (!data || data.length === 0) return;
-  MEMORY_CACHE.set(key, data);
-  try {
-    sessionStorage.setItem(key, JSON.stringify(data));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-// 1. Project Gutenberg (Supports Query, Language, Genre/Topic & Page)
+/**
+ * 1. Fetch books from Project Gutenberg (Gutendex API)
+ */
 export async function fetchGutenbergPage({ query = '', language = 'all', genre = 'all', page = 1 } = {}) {
-  const cacheKey = `gut_v2:${query}:${language}:${genre}:${page}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
-
-  const params = new URLSearchParams({ page: String(page) });
-  if (query.trim()) params.set('search', query.trim());
-  else params.set('sort', 'popular');
-
-  if (language && language !== 'all') params.set('languages', language);
-  if (genre && genre !== 'all') params.set('topic', genre);
-
   try {
-    const res = await fetch(`https://gutendex.com/books?${params.toString()}`);
+    const params = new URLSearchParams({ page: String(page) });
+    const search = buildSearchText(query, genre);
+    if (search) params.set('search', search);
+    if (language && language !== 'all') params.set('languages', language);
+
+    const res = await fetch(`https://gutendex.com/books/?${params.toString()}`);
     if (!res.ok) return [];
     const data = await res.json();
 
-    const items = (data.results || [])
-      .map((book) => {
+    return (data.results || [])
+      .map((item) => {
+        const formats = item.formats || {};
         const epubUrl =
-          book.formats['application/epub+zip'] ||
-          book.formats['application/epub+zip; charset=utf-8'];
-        const coverUrl = book.formats['image/jpeg'] || null;
+          formats['application/epub+zip'] ||
+          Object.entries(formats).find(([k]) => k.includes('epub'))?.[1] ||
+          null;
+
+        if (!epubUrl) return null;
 
         return {
-          id: `gut-${book.id}-p${page}`,
-          externalId: `gut-${book.id}`,
-          title: book.title,
-          author: book.authors?.map((a) => a.name).join(', ') || 'Classic Author',
-          coverUrl,
+          id: `gut_${item.id}`,
+          title: item.title || 'Untitled Classic',
+          author: item.authors?.[0]?.name || 'Unknown Author',
+          language: item.languages?.[0] || 'en',
+          genre: (item.subjects || []).slice(0, 2).join(', '),
+          coverUrl: formats['image/jpeg'] || null,
           epubUrl,
           format: 'epub',
-          language: book.languages?.[0] || 'en',
-          genre: book.subjects?.[0] || 'Classics',
-          category: 'Project Gutenberg',
           source: 'Project Gutenberg',
         };
       })
-      .filter((b) => Boolean(b.epubUrl));
-
-    setCached(cacheKey, items);
-    return items;
+      .filter(Boolean);
   } catch {
     return [];
   }
 }
 
-export async function searchFreePublicBooks(query = '', page = 1) {
-  return fetchGutenbergPage({ query, page });
-}
-
-// 2. Open Library (Supports Query, Language, Genre & Page)
+/**
+ * 2. Fetch readable books from Open Library API
+ */
 export async function fetchOpenLibraryPage({ query = '', language = 'all', genre = 'all', page = 1 } = {}) {
-  const cacheKey = `ol_v2:${query}:${language}:${genre}:${page}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
-
-  const terms = [];
-  if (query.trim()) terms.push(query.trim());
-  if (genre && genre !== 'all') terms.push(genre);
-  if (terms.length === 0) terms.push('classic');
-
-  const langMap = { en: 'eng', hi: 'hin', fr: 'fre', es: 'spa', sa: 'san' };
-  let qStr = terms.join(' ');
-  if (language && language !== 'all' && langMap[language]) {
-    qStr += ` language:${langMap[language]}`;
-  }
-
   try {
-    const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(
-      qStr
-    )}&has_fulltext=true&public_scan_b=true&limit=20&page=${page}`;
+    const search = buildSearchText(query, genre) || 'classic literature';
+    const params = new URLSearchParams({
+      q: search,
+      has_fulltext: 'true',
+      public_scan_b: 'true',
+      page: String(page),
+      limit: '15',
+      fields: 'key,title,author_name,cover_i,ia,language,subject',
+    });
 
-    const res = await fetch(url);
+    if (language && language !== 'all') {
+      const langMap = { en: 'eng', hi: 'hin', fr: 'fre', de: 'ger', es: 'spa' };
+      params.set('language', langMap[language] || language);
+    }
+
+    const res = await fetch(`https://openlibrary.org/search.json?${params.toString()}`);
     if (!res.ok) return [];
     const data = await res.json();
 
-    const items = (data.docs || [])
-      .filter((doc) => doc.ia && doc.ia.length > 0 && doc.cover_i)
+    return (data.docs || [])
       .map((doc) => {
-        const iaId = doc.ia[0];
+        const iaId = Array.isArray(doc.ia) ? doc.ia[0] : null;
+        if (!iaId) return null;
+
         return {
-          id: `ol-${doc.key}-p${page}`,
-          title: doc.title,
-          author: doc.author_name?.[0] || 'Open Library Author',
-          coverUrl: `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`,
+          id: `ol_${doc.key || iaId}`,
+          title: doc.title || 'Open Library Book',
+          author: doc.author_name?.[0] || 'Unknown Author',
+          language: language !== 'all' ? language : 'en',
+          genre: (doc.subject || []).slice(0, 2).join(', '),
+          coverUrl: doc.cover_i
+            ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`
+            : null,
           epubUrl: `https://archive.org/download/${iaId}/${iaId}.epub`,
           format: 'epub',
-          language: language !== 'all' ? language : 'en',
-          genre: genre !== 'all' ? genre : 'Literature',
-          category: 'Open Library',
           source: 'Open Library',
         };
-      });
-
-    setCached(cacheKey, items);
-    return items;
+      })
+      .filter(Boolean);
   } catch {
     return [];
   }
 }
 
-// 3. Internet Archive (Broad Reliable Query)
+/**
+ * 3. Fetch public domain books from Internet Archive Advanced Search API
+ */
 export async function fetchInternetArchivePage({ query = '', language = 'all', genre = 'all', page = 1 } = {}) {
-  const cacheKey = `ia_v2:${query}:${language}:${genre}:${page}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
-
-  const langMap = { en: 'eng', hi: 'hin', fr: 'fre', es: 'spa', sa: 'san' };
-  const clauses = ['mediatype:(texts)', 'collection:(gutenberg OR americana OR universallibrary)'];
-
-  if (query.trim()) {
-    clauses.push(`(title:(${query.trim()}) OR creator:(${query.trim()}))`);
-  }
-  if (genre && genre !== 'all') {
-    clauses.push(`subject:(${genre})`);
-  }
-  if (language && language !== 'all' && langMap[language]) {
-    clauses.push(`language:(${langMap[language]})`);
-  }
-
   try {
-    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
-      clauses.join(' AND ')
-    )}&fl[]=identifier,title,creator&sort[]=downloads+desc&rows=20&page=${page}&output=json`;
+    const search = buildSearchText(query, genre) || 'literature';
+    const qParts = [`(${search})`, 'mediatype:texts', 'format:(EPUB OR "Text PDF")'];
+    if (language && language !== 'all') {
+      const langMap = { en: 'English', hi: 'Hindi', fr: 'French', de: 'German', es: 'Spanish' };
+      qParts.push(`language:${langMap[language] || language}`);
+    }
 
-    const res = await fetch(url);
+    const params = new URLSearchParams({
+      q: qParts.join(' AND '),
+      'fl[]': 'identifier,title,creator,subject',
+      rows: '15',
+      page: String(page),
+      output: 'json',
+    });
+
+    const res = await fetch(`https://archive.org/advancedsearch.php?${params.toString()}`);
     if (!res.ok) return [];
     const data = await res.json();
 
-    const items = (data.response?.docs || []).map((doc) => ({
-      id: `ia-${doc.identifier}-p${page}`,
-      title: Array.isArray(doc.title) ? doc.title[0] : doc.title,
-      author: Array.isArray(doc.creator) ? doc.creator[0] : doc.creator || 'Internet Archive',
-      coverUrl: `https://archive.org/services/img/${doc.identifier}`,
-      epubUrl: `https://archive.org/download/${doc.identifier}/${doc.identifier}.epub`,
-      format: 'epub',
-      language: language !== 'all' ? language : 'en',
-      genre: genre !== 'all' ? genre : 'Archive',
-      category: 'Internet Archive',
-      source: 'Internet Archive',
-    }));
-
-    setCached(cacheKey, items);
-    return items;
+    return (data.response?.docs || []).map((doc) => {
+      const id = doc.identifier;
+      return {
+        id: `ia_${id}`,
+        title: Array.isArray(doc.title) ? doc.title[0] : doc.title || id,
+        author: Array.isArray(doc.creator)
+          ? doc.creator[0]
+          : doc.creator || 'Internet Archive',
+        language: language !== 'all' ? language : 'en',
+        genre: Array.isArray(doc.subject) ? doc.subject.slice(0, 2).join(', ') : doc.subject || '',
+        coverUrl: `https://archive.org/services/img/${id}`,
+        epubUrl: `https://archive.org/download/${id}/${id}.epub`,
+        format: 'epub',
+        source: 'Internet Archive',
+      };
+    });
   } catch {
     return [];
   }
 }
 
-// Production + Localhost CORS-Safe EPUB Downloader
-export async function downloadExternalBookBlob(epubUrl) {
-  let rewriteUrl = null;
+/**
+ * 4. Download book blob with strict validation (blocks JSON/HTML errors & corrupt PDFs)
+ */
+export async function downloadExternalBookBlob(url) {
+  const res = await fetch(url);
 
-  if (epubUrl.startsWith('https://www.gutenberg.org')) {
-    rewriteUrl = epubUrl.replace('https://www.gutenberg.org', '/proxy-gutenberg');
-  } else if (epubUrl.startsWith('https://archive.org')) {
-    rewriteUrl = epubUrl.replace('https://archive.org', '/proxy-archive');
+  if (!res.ok) {
+    let errMsg = `Download failed (HTTP ${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error) errMsg = errJson.error;
+    } catch {
+      // ignore non-json error
+    }
+    throw new Error(errMsg);
   }
 
-  const serverlessProxyUrl = `/api/book-proxy?url=${encodeURIComponent(epubUrl)}`;
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('application/json') || contentType.includes('text/html')) {
+    const errJson = await res.json().catch(() => null);
+    throw new Error(errJson?.error || 'Server returned an invalid file response.');
+  }
 
-  // Order: 1. Vercel Serverless Proxy (handles 302 redirects cleanly), 2. Rewrite path, 3. Direct URL
-  const candidates = [serverlessProxyUrl, rewriteUrl, epubUrl].filter(Boolean);
+  const blob = await res.blob();
+  if (!blob || blob.size < 100) {
+    throw new Error('Downloaded file is empty or corrupted.');
+  }
 
-  for (const target of candidates) {
-    try {
-      const response = await fetch(target);
-      if (response.ok) {
-        const contentType = response.headers.get('content-type') || '';
-        // Reject HTML error/fallback pages
-        if (contentType.includes('text/html')) continue;
-
-        const blob = await response.blob();
-        if (blob && blob.size > 2000) {
-          return blob;
-        }
-      }
-    } catch {
-      // Try next candidate
+  if (contentType.includes('pdf') || url.toLowerCase().includes('.pdf')) {
+    const headerSlice = await blob.slice(0, 5).text();
+    if (!headerSlice.startsWith('%PDF')) {
+      throw new Error('Invalid PDF file received from server.');
     }
   }
 
-  throw new Error(
-    'Is book ki EPUB file source server par available nahi hai ya network block hai.'
-  );
+  return blob;
 }
