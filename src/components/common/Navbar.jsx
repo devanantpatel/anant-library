@@ -1,220 +1,145 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Menu, Search, Sun, Sunset, Moon, X, BookOpen, Upload, ChevronDown } from 'lucide-react';
+import { Menu, Search, Sun, ChevronDown, X } from 'lucide-react';
 
-const SECTION_LABELS = {
-  anant: 'AnantLibrary',
-  myupload: 'MyUpload',
-  otherlibraries: 'Other Libraries',
+const SECTION_META = {
+  anant: {
+    title: 'AnantLibrary',
+    subtitle: 'Curated Classics • Bookshelf',
+    placeholder: 'Search AnantLibrary...',
+  },
+  myupload: {
+    title: 'MyUpload',
+    subtitle: 'Offline Ready • Bookshelf',
+    placeholder: 'Search MyUpload...',
+  },
+  otherlibraries: {
+    title: 'Other Libraries',
+    subtitle: 'Gutenberg & Archive • Catalog',
+    placeholder: 'Search public libraries...',
+  },
 };
 
-const THEME_OPTIONS = [
-  { id: 'day', label: 'Day (Light)', icon: Sun },
-  { id: 'afternoon', label: 'Afternoon', icon: Sunset },
-  { id: 'night', label: 'Night (OLED)', icon: Moon },
-];
-
 export default function Navbar({
-  activeSection,
   onOpenMenu,
-  searchQuery,
-  setSearchQuery,
-  suggestions = [],
-  onSelectSuggestion,
-  onOpenUploadModal,
-  shelfThemeId,
-  setShelfThemeId,
+  activeSection = 'anant',
+  searchQuery = '',
+  onSearchChange,
+  shelfThemes = [],
+  currentThemeId,
+  onSelectTheme,
   shelfTheme,
 }) {
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
+  const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
+  const dropdownRef = useRef(null);
 
-  const searchBoxRef = useRef(null);
-  const themeMenuRef = useRef(null);
+  const meta = SECTION_META[activeSection] || SECTION_META.anant;
 
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
-        setShowSuggestions(false);
-      }
-      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target)) {
-        setIsThemeMenuOpen(false);
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+        setThemeDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const activeThemeObj =
-    THEME_OPTIONS.find((t) => t.id === shelfThemeId) || THEME_OPTIONS[0];
-  const ActiveThemeIcon = activeThemeObj.icon;
-
   return (
     <header
       style={{
-        backgroundColor: shelfTheme.headerBg,
-        color: shelfTheme.headerText,
-        borderColor: shelfTheme.headerBorder,
+        backgroundColor: shelfTheme?.headerBg || '#ffffff',
+        color: shelfTheme?.headerText || '#18181b',
+        borderColor: shelfTheme?.headerBorder || '#e4e4e7',
       }}
-      className="sticky top-0 z-40 border-b shadow-xs transition-colors duration-300 w-full"
+      className="w-full px-3 sm:px-6 py-2.5 border-b flex items-center justify-between gap-2 sm:gap-4 shrink-0 z-30"
     >
-      <div className="max-w-6xl mx-auto px-2.5 sm:px-5 py-2.5 flex items-center justify-between gap-1.5 sm:gap-3">
-        {/* LEFT: Hamburger + Active Tab Name (Hidden on tiny screens when search input is expanded) */}
-        <div
-          className={`flex items-center gap-1.5 sm:gap-2.5 min-w-0 ${
-            isSearchOpen ? 'hidden sm:flex' : 'flex'
-          }`}
+      {/* Left: Hamburger Menu + Brand Title */}
+      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
+        <button
+          onClick={onOpenMenu}
+          className="p-2 rounded-xl hover:bg-black/10 transition cursor-pointer shrink-0"
+          title="Open Menu"
+          aria-label="Open Menu"
         >
-          <button
-            onClick={onOpenMenu}
-            className="p-2 rounded-xl hover:bg-black/10 transition cursor-pointer shrink-0"
-            title="Open Library Menu"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
+          <Menu className="w-5 h-5" />
+        </button>
 
-          <div className="min-w-0">
-            <h1 className="font-serif-display text-base sm:text-xl font-bold leading-none truncate">
-              {SECTION_LABELS[activeSection] || 'AnantLibrary'}
-            </h1>
-            <span className="text-[10px] opacity-65 hidden md:inline">
-              Offline Ready • Bookshelf
-            </span>
-          </div>
+        <div className="min-w-0">
+          <h1 className="font-serif-display font-bold text-lg sm:text-2xl leading-tight truncate">
+            {meta.title}
+          </h1>
+          <p className="text-[10px] sm:text-xs opacity-65 truncate">
+            {meta.subtitle}
+          </p>
         </div>
+      </div>
 
-        {/* CENTER: Search Icon (Mobile) / Pill (Desktop) + Contextual Upload Button */}
-        <div className="flex items-center justify-end sm:justify-center gap-1.5 sm:gap-2 flex-1 min-w-0">
-          <div ref={searchBoxRef} className="relative flex-1 max-w-md flex justify-end sm:justify-center">
-            {!isSearchOpen && !searchQuery ? (
-              <button
-                onClick={() => {
-                  setIsSearchOpen(true);
-                  setShowSuggestions(true);
-                }}
-                className="flex items-center gap-2 p-2 sm:px-4 sm:py-1.5 rounded-full bg-black/5 hover:bg-black/10 border border-current/15 text-xs font-medium transition cursor-pointer"
-                title={`Search ${SECTION_LABELS[activeSection]}`}
-              >
-                <Search className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline truncate">
-                  Search {SECTION_LABELS[activeSection]}...
-                </span>
-              </button>
-            ) : (
-              <div className="w-full relative">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-60" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={searchQuery}
-                  onFocus={() => setShowSuggestions(true)}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setShowSuggestions(true);
-                  }}
-                  placeholder={`Search ${SECTION_LABELS[activeSection]}...`}
-                  className="w-full pl-9 pr-8 py-1.5 rounded-full bg-black/5 border border-current/20 text-xs sm:text-sm placeholder-current/50 focus:outline-none"
-                />
-                <button
-                  onClick={() => {
-                    setSearchQuery('');
-                    setIsSearchOpen(false);
-                    setShowSuggestions(false);
-                  }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-70 hover:opacity-100 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {/* Live Search Suggestions Dropdown */}
-            {showSuggestions && searchQuery.trim().length > 0 && (
-              <div className="fixed sm:absolute top-14 sm:top-full left-3 right-3 sm:left-0 sm:right-0 mt-1 bg-zinc-900 text-zinc-100 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden z-50">
-                {suggestions.length === 0 ? (
-                  <div className="px-4 py-3 text-xs text-zinc-400">
-                    No instant match for "{searchQuery}"
-                  </div>
-                ) : (
-                  <div className="max-h-64 overflow-y-auto divide-y divide-zinc-800">
-                    {suggestions.slice(0, 8).map((item, idx) => (
-                      <button
-                        key={item.id || idx}
-                        onClick={() => {
-                          setShowSuggestions(false);
-                          onSelectSuggestion(item);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left hover:bg-zinc-800 flex items-center gap-2.5 transition cursor-pointer"
-                      >
-                        <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold truncate">{item.title}</p>
-                          <p className="text-[10px] text-zinc-400 truncate">
-                            {item.author} {item.category ? `• ${item.category}` : ''}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Upload Button Beside Search in MyUpload Tab (Icon-only on mobile, Icon+Text on desktop) */}
-          {activeSection === 'myupload' && (
+      {/* Center: Pill Search Input */}
+      <div className="flex-1 max-w-md mx-1 sm:mx-4">
+        <div className="relative flex items-center">
+          <Search className="w-4 h-4 opacity-55 absolute left-3.5 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchChange?.(e.target.value)}
+            placeholder={meta.placeholder}
+            className="w-full pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm rounded-full bg-black/5 border border-black/10 focus:outline-none focus:ring-2 focus:ring-amber-500/40 transition"
+          />
+          {searchQuery && (
             <button
-              onClick={onOpenUploadModal}
-              style={{
-                backgroundColor: shelfTheme.accentBg,
-                color: shelfTheme.accentText,
-              }}
-              className="flex items-center gap-1.5 p-2 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-bold shadow hover:opacity-90 transition cursor-pointer shrink-0"
-              title="Upload PDF or EPUB"
+              onClick={() => onSearchChange?.('')}
+              className="absolute right-2.5 p-0.5 rounded-full hover:bg-black/10 opacity-70 cursor-pointer"
+              title="Clear search"
             >
-              <Upload className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">Upload</span>
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
+      </div>
 
-        {/* RIGHT: Collapsible Theme Dropdown (Shows active theme icon; opens Day/Afternoon/Night on click) */}
-        <div ref={themeMenuRef} className="relative shrink-0">
-          <button
-            onClick={() => setIsThemeMenuOpen(!isThemeMenuOpen)}
-            className="flex items-center gap-1 p-2 rounded-xl bg-black/5 hover:bg-black/10 border border-current/15 transition cursor-pointer"
-            title={`Theme: ${activeThemeObj.label}`}
+      {/* Right: Theme Switcher Only (Upload pill removed) */}
+      <div className="relative shrink-0" ref={dropdownRef}>
+        <button
+          onClick={() => setThemeDropdownOpen((prev) => !prev)}
+          className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-2xl border border-black/15 bg-black/5 hover:bg-black/10 flex items-center gap-1.5 transition cursor-pointer"
+          title="Change Bookshelf Theme"
+        >
+          <Sun className="w-4 h-4" />
+          <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+        </button>
+
+        {themeDropdownOpen && shelfThemes.length > 0 && (
+          <div
+            style={{
+              backgroundColor: shelfTheme?.headerBg || '#ffffff',
+              color: shelfTheme?.headerText || '#18181b',
+              borderColor: shelfTheme?.headerBorder || '#e4e4e7',
+            }}
+            className="absolute right-0 mt-2 w-48 rounded-2xl border shadow-xl py-1.5 z-50"
           >
-            <ActiveThemeIcon className="w-4 h-4" />
-            <ChevronDown className="w-3 h-3 opacity-70" />
-          </button>
-
-          {isThemeMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-40 bg-zinc-900 text-zinc-100 border border-zinc-700 rounded-2xl shadow-2xl p-1.5 z-50">
-              {THEME_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const isSelected = shelfThemeId === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    onClick={() => {
-                      setShelfThemeId(opt.id);
-                      setIsThemeMenuOpen(false);
-                    }}
-                    className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${
-                      isSelected
-                        ? 'bg-amber-500 text-zinc-950'
-                        : 'text-zinc-200 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+            {shelfThemes.map((theme) => {
+              const active = theme.id === currentThemeId;
+              return (
+                <button
+                  key={theme.id}
+                  onClick={() => {
+                    onSelectTheme?.(theme.id);
+                    setThemeDropdownOpen(false);
+                  }}
+                  className={`w-full px-3.5 py-2 text-left text-xs font-medium flex items-center justify-between hover:bg-black/10 transition cursor-pointer ${
+                    active ? 'font-bold bg-black/5' : ''
+                  }`}
+                >
+                  <span className="truncate">{theme.name}</span>
+                  <span
+                    className="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0"
+                    style={{ backgroundColor: theme.accentBg || theme.shelfColor }}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </header>
   );
