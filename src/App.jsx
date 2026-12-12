@@ -1,37 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { getAllOfflineBooks, saveBookOffline } from './db/offlineDb';
-import {
-  fetchGutenbergPage,
-  fetchOpenLibraryPage,
-  fetchInternetArchivePage,
-  downloadExternalBookBlob,
-} from './services/externalBooksApi';
+import { downloadExternalBookBlob } from './services/externalBooksApi';
 import { SHELF_THEMES } from './config/shelfThemes';
-import { ANANT_LIBRARY_CATALOG } from './data/anantCatalog';
+import { useExternalLibraries } from './hooks/useExternalLibraries';
+import { useAutoCloudSync } from './hooks/useAutoCloudSync';
+import { buildLibraryViewData } from './utils/librarySections';
 import SplashLoader from './components/common/SplashLoader';
 import Navbar from './components/common/Navbar';
 import FilterBar from './components/common/FilterBar';
 import SideMenuDrawer from './components/common/SideMenuDrawer';
+import CloudSyncModal from './components/common/CloudSyncModal';
 import UploadBookModal from './components/common/UploadBookModal';
 import UnifiedShelfCabinet from './components/shelf/UnifiedShelfCabinet';
 import BookSettingsModal from './components/shelf/BookSettingsModal';
 import ReaderWorkspace from './components/reader/ReaderWorkspace';
 import { Upload } from 'lucide-react';
 
-const ALL_ANANT_CATEGORIES = [...new Set(ANANT_LIBRARY_CATALOG.map((b) => b.category))];
-
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [shelfThemeId, setShelfThemeId] = useState('day');
   const [activeSection, setActiveSection] = useState('anant');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isCloudSyncOpen, setIsCloudSyncOpen] = useState(false);
 
   const [offlineBooks, setOfflineBooks] = useState([]);
-
-  const [gutState, setGutState] = useState({ books: [], page: 1, loading: false });
-  const [olState, setOlState] = useState({ books: [], page: 1, loading: false });
-  const [iaState, setIaState] = useState({ books: [], page: 1, loading: false });
-
   const [searchQuery, setSearchQuery] = useState('');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState('all');
@@ -52,97 +44,47 @@ export default function App() {
     setTimeout(() => setStatusBanner(''), 3000);
   };
 
-  const loadOfflineBooks = async () => {
+  const loadOfflineBooks = useCallback(async () => {
     const stored = await getAllOfflineBooks();
     setOfflineBooks(stored);
-  };
-
-  useEffect(() => {
-    loadOfflineBooks();
   }, []);
 
   useEffect(() => {
-    if (activeSection !== 'otherlibraries' && !searchQuery.trim()) return;
-    let cancelled = false;
+    loadOfflineBooks();
+  }, [loadOfflineBooks]);
 
-    const timer = setTimeout(() => {
-      const filters = {
-        query: searchQuery,
-        language: selectedLanguage,
-        genre: selectedGenre,
-        page: 1,
-      };
+  const syncTriggerKey = offlineBooks
+    .map((b) => `${b.id}-${b.isFavorite}-${b.progress || b.currentPage || 0}`)
+    .join('|');
 
-      setGutState((prev) => ({ ...prev, page: 1, loading: true }));
-      setOlState((prev) => ({ ...prev, page: 1, loading: true }));
-      setIaState((prev) => ({ ...prev, page: 1, loading: true }));
+  const cloudSync = useAutoCloudSync({
+    syncTriggerKey,
+    onRestored: loadOfflineBooks,
+  });
 
-      fetchGutenbergPage(filters).then((res) => {
-        if (!cancelled) setGutState({ books: res, page: 1, loading: false });
-      });
+  const externalLibs = useExternalLibraries({
+    activeSection,
+    searchQuery,
+    selectedLanguage,
+    selectedGenre,
+  });
 
-      fetchOpenLibraryPage(filters).then((res) => {
-        if (!cancelled) setOlState({ books: res, page: 1, loading: false });
-      });
-
-      fetchInternetArchivePage(filters).then((res) => {
-        if (!cancelled) setIaState({ books: res, page: 1, loading: false });
-      });
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [activeSection, searchQuery, selectedLanguage, selectedGenre]);
-
-  const handleLoadMoreGutenberg = async () => {
-    const nextPage = gutState.page + 1;
-    setGutState((prev) => ({ ...prev, loading: true }));
-    const more = await fetchGutenbergPage({
-      query: searchQuery,
-      language: selectedLanguage,
-      genre: selectedGenre,
-      page: nextPage,
-    });
-    setGutState((prev) => ({
-      books: [...prev.books, ...more],
-      page: nextPage,
-      loading: false,
-    }));
-  };
-
-  const handleLoadMoreOpenLibrary = async () => {
-    const nextPage = olState.page + 1;
-    setOlState((prev) => ({ ...prev, loading: true }));
-    const more = await fetchOpenLibraryPage({
-      query: searchQuery,
-      language: selectedLanguage,
-      genre: selectedGenre,
-      page: nextPage,
-    });
-    setOlState((prev) => ({
-      books: [...prev.books, ...more],
-      page: nextPage,
-      loading: false,
-    }));
-  };
-
-  const handleLoadMoreArchive = async () => {
-    const nextPage = iaState.page + 1;
-    setIaState((prev) => ({ ...prev, loading: true }));
-    const more = await fetchInternetArchivePage({
-      query: searchQuery,
-      language: selectedLanguage,
-      genre: selectedGenre,
-      page: nextPage,
-    });
-    setIaState((prev) => ({
-      books: [...prev.books, ...more],
-      page: nextPage,
-      loading: false,
-    }));
-  };
+  const {
+    anantSections,
+    myUploadSections,
+    otherLibrarySections,
+    availableCategories,
+    currentSuggestions,
+  } = buildLibraryViewData({
+    activeSection,
+    offlineBooks,
+    ...externalLibs,
+    searchQuery,
+    authorFilter,
+    selectedLanguage,
+    selectedGenre,
+    selectedCategory,
+  });
 
   const handleOpenExternalBook = async (catalogItem) => {
     const existing = offlineBooks.find(
@@ -175,112 +117,6 @@ export default function App() {
     }
   };
 
-  const matchesFilters = (book) => {
-    const q = searchQuery.toLowerCase().trim();
-    const a = authorFilter.toLowerCase().trim();
-
-    if (q && !book.title.toLowerCase().includes(q) && !book.author.toLowerCase().includes(q)) {
-      return false;
-    }
-    if (a && !book.author.toLowerCase().includes(a)) {
-      return false;
-    }
-    if (selectedLanguage !== 'all' && book.language && book.language !== selectedLanguage) {
-      return false;
-    }
-    if (
-      selectedGenre !== 'all' &&
-      book.genre &&
-      !book.genre.toLowerCase().includes(selectedGenre.toLowerCase())
-    ) {
-      return false;
-    }
-    return true;
-  };
-
-  const filteredCatalog = ANANT_LIBRARY_CATALOG.filter(matchesFilters);
-  const anantSections = ALL_ANANT_CATEGORIES.filter(
-    (cat) => selectedCategory === 'all' || cat === selectedCategory
-  ).map((cat) => ({
-    title: cat,
-    books: filteredCatalog.filter((b) => b.category === cat),
-  }));
-
-  const filteredMyUploads = offlineBooks.filter(matchesFilters);
-  const rawMyUploadSections = [
-    {
-      title: 'Currently Reading',
-      books: filteredMyUploads.slice(0, 6),
-    },
-    {
-      title: 'My Favorites',
-      books: filteredMyUploads.filter((b) => b.isFavorite),
-    },
-    {
-      title: 'Saved from AnantLibrary',
-      books: filteredMyUploads.filter((b) => b.source === 'AnantLibrary'),
-    },
-    {
-      title: 'Saved from Other Libraries',
-      books: filteredMyUploads.filter(
-        (b) => b.source !== 'local' && b.source !== 'AnantLibrary'
-      ),
-    },
-    {
-      title: 'My Uploaded Books',
-      books: filteredMyUploads.filter((b) => b.source === 'local'),
-    },
-  ];
-  const myUploadSections = rawMyUploadSections.filter(
-    (sec) => selectedCategory === 'all' || sec.title === selectedCategory
-  );
-
-  const rawOtherSections = [
-    {
-      title: 'Project Gutenberg',
-      books: gutState.books.filter(matchesFilters),
-      onLoadMore: handleLoadMoreGutenberg,
-      isLoadingMore: gutState.loading,
-    },
-    {
-      title: 'Open Library',
-      books: olState.books.filter(matchesFilters),
-      onLoadMore: handleLoadMoreOpenLibrary,
-      isLoadingMore: olState.loading,
-    },
-    {
-      title: 'Internet Archive',
-      books: iaState.books.filter(matchesFilters),
-      onLoadMore: handleLoadMoreArchive,
-      isLoadingMore: iaState.loading,
-    },
-  ];
-  const otherLibrarySections = rawOtherSections.filter(
-    (sec) => selectedCategory === 'all' || sec.title === selectedCategory
-  );
-
-  const availableCategories =
-    activeSection === 'anant'
-      ? ALL_ANANT_CATEGORIES
-      : activeSection === 'myupload'
-        ? rawMyUploadSections.map((s) => s.title)
-        : rawOtherSections.map((s) => s.title);
-
-  const allSearchableBooks = [
-    ...filteredMyUploads,
-    ...filteredCatalog,
-    ...gutState.books.filter(matchesFilters),
-    ...olState.books.filter(matchesFilters),
-    ...iaState.books.filter(matchesFilters),
-  ];
-
-  const currentSuggestions =
-    activeSection === 'anant'
-      ? [...filteredCatalog, ...allSearchableBooks.filter((b) => b.source !== 'AnantLibrary')]
-      : activeSection === 'myupload'
-        ? [...filteredMyUploads, ...allSearchableBooks.filter((b) => !b.fileBlob)]
-        : allSearchableBooks;
-
   if (showSplash) {
     return <SplashLoader onFinish={() => setShowSplash(false)} />;
   }
@@ -297,10 +133,9 @@ export default function App() {
           searchQuery={searchQuery}
           setSearchQuery={setSearchQuery}
           suggestions={currentSuggestions}
-          onSelectSuggestion={(item) => {
-            if (item.fileBlob) setActiveBook(item);
-            else handleOpenExternalBook(item);
-          }}
+          onSelectSuggestion={(item) =>
+            item.fileBlob ? setActiveBook(item) : handleOpenExternalBook(item)
+          }
           onOpenUploadModal={() => setIsUploadModalOpen(true)}
           shelfThemeId={shelfThemeId}
           setShelfThemeId={setShelfThemeId}
@@ -323,14 +158,13 @@ export default function App() {
         />
       </div>
 
-      {/* Non-blocking subtle status pill (No modal popup!) */}
       {statusBanner && (
         <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-zinc-900/90 text-zinc-100 text-xs font-medium shadow-lg pointer-events-none">
           {statusBanner}
         </div>
       )}
 
-      <SideMenuDrawer
+     <SideMenuDrawer
         isOpen={isMenuOpen}
         onClose={() => setIsMenuOpen(false)}
         activeSection={activeSection}
@@ -339,9 +173,12 @@ export default function App() {
           setSelectedCategory('all');
         }}
         myUploadCount={offlineBooks.length}
+        onOpenCloudSync={() => setIsCloudSyncOpen(true)}
+        driveProfile={cloudSync.driveProfile}
+        syncState={cloudSync.syncState}
+        lastSyncedAt={cloudSync.lastSyncedAt}
         shelfTheme={shelfTheme}
       />
-
       <main className="flex-1 min-h-0 w-full overflow-hidden">
         {activeSection === 'anant' && (
           <UnifiedShelfCabinet
@@ -406,6 +243,17 @@ export default function App() {
           AnantPatel
         </a>
       </footer>
+
+      <CloudSyncModal
+        isOpen={isCloudSyncOpen}
+        onClose={() => setIsCloudSyncOpen(false)}
+        syncState={cloudSync.syncState}
+        lastSyncedAt={cloudSync.lastSyncedAt}
+        onConnectAndSync={cloudSync.connectAndSyncNow}
+        onSyncNowManual={cloudSync.syncNowManual}
+        onUnlinkDrive={cloudSync.unlinkDrive}
+        shelfTheme={shelfTheme}
+      />
 
       <UploadBookModal
         isOpen={isUploadModalOpen}
