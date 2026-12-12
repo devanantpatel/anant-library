@@ -60,6 +60,9 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         manifest: false,
+        workbox: {
+          navigateFallbackDenylist: [/^\/api\//],
+        },
       }),
     ],
   };
