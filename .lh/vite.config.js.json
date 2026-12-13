@@ -3,7 +3,7 @@
     "activeCommit": 0,
     "commits": [
         {
-            "activePatchIndex": 4,
+            "activePatchIndex": 10,
             "patches": [
                 {
                     "date": 1796964268225,
@@ -24,6 +24,30 @@
                 {
                     "date": 1796968766743,
                     "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,9 +4,8 @@\n \n export default defineConfig({\n   plugins: [react(), tailwindcss()],\n   server: {\n-\n     proxy: {\n       '/proxy-gutenberg': {\n         target: 'https://www.gutenberg.org',\n         changeOrigin: true,\n"
+                },
+                {
+                    "date": 1797147594390,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -1,23 +1,86 @@\n-import { defineConfig } from 'vite';\n+import { defineConfig, loadEnv } from 'vite';\n import react from '@vitejs/plugin-react';\n import tailwindcss from '@tailwindcss/vite';\n+import { VitePWA } from 'vite-plugin-pwa';\n+import catalogHandler from './api/telegram-catalog.js';\n+import fileHandler from './api/telegram-file.js';\n+import adminCoreHandler from './api/admin-core.js';\n \n-export default defineConfig({\n-  plugins: [react(), tailwindcss()],\n-  server: {\n-    proxy: {\n-      '/proxy-gutenberg': {\n-        target: 'https://www.gutenberg.org',\n-        changeOrigin: true,\n-        followRedirects: true,\n-        rewrite: (path) => path.replace(/^\\/proxy-gutenberg/, ''),\n-      },\n-      '/proxy-archive': {\n-        target: 'https://archive.org',\n-        changeOrigin: true,\n-        followRedirects: true,\n-        rewrite: (path) => path.replace(/^\\/proxy-archive/, ''),\n-      },\n+function readJsonBody(req) {\n+  return new Promise((resolve) => {\n+    if (req.method === 'GET' || req.method === 'HEAD') return resolve({});\n+    let raw = '';\n+    req.on('data', (chunk) => (raw += chunk));\n+    req.on('end', () => {\n+      try {\n+        resolve(raw ? JSON.parse(raw) : {});\n+      } catch {\n+        resolve({});\n+      }\n+    });\n+  });\n+}\n+\n+function localApiDevPlugin() {\n+  return {\n+    name: 'local-api-dev-middleware',\n+    configureServer(server) {\n+      server.middlewares.use(async (req, res, next) => {\n+        if (!req.url?.startsWith('/api/')) return next();\n+\n+        const parsedUrl = new URL(req.url, 'http://localhost');\n+        req.query = Object.fromEntries(parsedUrl.searchParams.entries());\n+        req.body = await readJsonBody(req);\n+\n+        res.status = (code) => {\n+          res.statusCode = code;\n+          return res;\n+        };\n+        res.json = (data) => {\n+          res.setHeader('Content-Type', 'application/json');\n+          res.end(JSON.stringify(data));\n+          return res;\n+        };\n+        res.send = (body) => {\n+          res.end(body);\n+          return res;\n+        };\n+\n+        try {\n+          if (parsedUrl.pathname === '/api/telegram-catalog') {\n+            await catalogHandler(req, res);\n+          } else if (parsedUrl.pathname === '/api/telegram-file') {\n+            await fileHandler(req, res);\n+          } else if (parsedUrl.pathname === '/api/admin-core') {\n+            await adminCoreHandler(req, res);\n+          } else {\n+            next();\n+          }\n+        } catch (err) {\n+          res.statusCode = 500;\n+          res.end(JSON.stringify({ error: err.message }));\n+        }\n+      });\n     },\n-  },\n+  };\n+}\n+\n+export default defineConfig(({ mode }) => {\n+  const env = loadEnv(mode, process.cwd(), '');\n+  Object.assign(process.env, env);\n+\n+  return {\n+    plugins: [\n+      react(),\n+      tailwindcss(),\n+      localApiDevPlugin(),\n+      VitePWA({\n+        registerType: 'autoUpdate',\n+        manifest: false,\n+        workbox: {\n+          navigateFallbackDenylist: [/^\\/api\\//],\n+        },\n+      }),\n+    ],\n+  };\n });\n\\ No newline at end of file\n"
+                },
+                {
+                    "date": 1797147815336,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -5,8 +5,9 @@\n import catalogHandler from './api/telegram-catalog.js';\n import fileHandler from './api/telegram-file.js';\n import adminCoreHandler from './api/admin-core.js';\n \n+\n function readJsonBody(req) {\n   return new Promise((resolve) => {\n     if (req.method === 'GET' || req.method === 'HEAD') return resolve({});\n     let raw = '';\n"
+                },
+                {
+                    "date": 1797147862450,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -27,8 +27,10 @@\n     name: 'local-api-dev-middleware',\n     configureServer(server) {\n       server.middlewares.use(async (req, res, next) => {\n         if (!req.url?.startsWith('/api/')) return next();\n+        else if (parsedUrl.pathname === '/api/user-auth') {\n+  await userAuthHandler(req, res);\n \n         const parsedUrl = new URL(req.url, 'http://localhost');\n         req.query = Object.fromEntries(parsedUrl.searchParams.entries());\n         req.body = await readJsonBody(req);\n"
+                },
+                {
+                    "date": 1797147884249,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -4,10 +4,10 @@\n import { VitePWA } from 'vite-plugin-pwa';\n import catalogHandler from './api/telegram-catalog.js';\n import fileHandler from './api/telegram-file.js';\n import adminCoreHandler from './api/admin-core.js';\n+import userAuthHandler from './api/user-auth.js';\n \n-\n function readJsonBody(req) {\n   return new Promise((resolve) => {\n     if (req.method === 'GET' || req.method === 'HEAD') return resolve({});\n     let raw = '';\n@@ -26,9 +26,9 @@\n   return {\n     name: 'local-api-dev-middleware',\n     configureServer(server) {\n       server.middlewares.use(async (req, res, next) => {\n-        if (!req.url?.startsWith('/api/')) return next();\n+        if {(!req.url?.startsWith('/api/')) return next();\n         else if (parsedUrl.pathname === '/api/user-auth') {\n   await userAuthHandler(req, res);\n \n         const parsedUrl = new URL(req.url, 'http://localhost');\n"
+                },
+                {
+                    "date": 1797147892716,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -26,9 +26,9 @@\n   return {\n     name: 'local-api-dev-middleware',\n     configureServer(server) {\n       server.middlewares.use(async (req, res, next) => {\n-        if {(!req.url?.startsWith('/api/')) return next()}\n+        if {(!req.url?.startsWith('/api/')) return next()\n         else if (parsedUrl.pathname === '/api/user-auth') {\n   await userAuthHandler(req, res);\n \n         const parsedUrl = new URL(req.url, 'http://localhost');\n"
+                },
+                {
+                    "date": 1797148046477,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -26,9 +26,9 @@\n   return {\n     name: 'local-api-dev-middleware',\n     configureServer(server) {\n       server.middlewares.use(async (req, res, next) => {\n-        if (!req.url?.startsWith('/api/')) return next()\n+        if (!req.url?.startsWith('/api/')) {return next()\n         else if (parsedUrl.pathname === '/api/user-auth') {\n   await userAuthHandler(req, res);\n \n         const parsedUrl = new URL(req.url, 'http://localhost');\n"
                 }
             ],
             "date": 1796964268225,

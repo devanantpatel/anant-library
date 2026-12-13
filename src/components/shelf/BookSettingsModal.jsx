@@ -1,176 +1,228 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
-  Image as ImageIcon,
+  ImagePlus,
   Heart,
-  CloudUpload,
-  CloudOff,
   Trash2,
   Check,
+  BookOpen,
+  Link2,
 } from 'lucide-react';
-import { updateBookMetadata, deleteOfflineBook } from '../../db/offlineDb';
+import { updateOfflineBook, deleteOfflineBook } from '../../db/offlineDb';
+import { compressCoverImageToDataUrl } from '../../services/multiStorageUploader';
 
-export default function BookSettingsModal({ book, onClose, onUpdated }) {
-  const [title, setTitle] = useState(book?.title || '');
-  const [author, setAuthor] = useState(book?.author || '');
-  const [coverPreview, setCoverPreview] = useState(book?.coverUrl || '');
-  const [isFavorite, setIsFavorite] = useState(Boolean(book?.isFavorite));
-  const [isSubmittedToDb, setIsSubmittedToDb] = useState(Boolean(book?.isSubmittedToDb));
+export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme }) {
+  const [title, setTitle] = useState('');
+  const [author, setAuthor] = useState('');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [coverPreview, setCoverPreview] = useState('');
+  const [isFavorite, setIsFavorite] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!book) return;
+    setTitle(book.title || '');
+    setAuthor(book.author || '');
+    const existingCover = book.coverUrl || book.cover_url || '';
+    setCoverUrl(existingCover);
+    setCoverPreview(existingCover);
+    setIsFavorite(Boolean(book.isFavorite));
+  }, [book]);
 
   if (!book) return null;
 
-  const handleCoverUpload = (e) => {
+  const handleCoverFilePick = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setCoverPreview(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressedDataUrl = await compressCoverImageToDataUrl(file, 480);
+      setCoverPreview(compressedDataUrl);
+      setCoverUrl(compressedDataUrl);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setCoverPreview(reader.result);
+        setCoverUrl(reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
-  const handleSaveChanges = async (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
     setSaving(true);
-    await updateBookMetadata(book.id, {
-      title: title.trim() || book.title,
-      author: author.trim() || book.author,
-      coverUrl: coverPreview || null,
-      isFavorite,
-      isSubmittedToDb,
-    });
-    setSaving(false);
-    onUpdated();
-    onClose();
+    try {
+      const finalCover = coverPreview || coverUrl.trim();
+      await updateOfflineBook(book.id, {
+        title: title.trim() || book.title,
+        author: author.trim() || book.author || 'Unknown Author',
+        coverUrl: finalCover,
+        isFavorite,
+      });
+      await onUpdated?.();
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDelete = async () => {
+    if (!window.confirm(`Remove "${book.title}" from My Books?`)) return;
     await deleteOfflineBook(book.id);
-    onUpdated();
+    await onUpdated?.();
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-zinc-900 border border-zinc-800 text-zinc-100 rounded-2xl w-full max-w-md p-5 shadow-2xl">
-        <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-          <h3 className="font-bold text-base">Book Settings &amp; Actions</h3>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={handleSave}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          backgroundColor: shelfTheme?.headerBg || '#ffffff',
+          color: shelfTheme?.headerText || '#18181b',
+          borderColor: shelfTheme?.headerBorder || 'rgba(120, 53, 15, 0.2)',
+        }}
+        className="w-full max-w-md rounded-3xl border shadow-2xl p-5 sm:p-6 space-y-4"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between pb-2.5 border-b border-black/10">
+          <div>
+            <h3 className="font-bold text-base">Book Settings &amp; Cover</h3>
+            <p className="text-[11px] opacity-65">
+              Update cover image, title, author, or favorite status
+            </p>
+          </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-black/10 cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSaveChanges} className="mt-4 space-y-4">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-24 rounded-lg bg-zinc-800 border border-zinc-700 overflow-hidden shrink-0 flex items-center justify-center">
-              {coverPreview ? (
-                <img src={coverPreview} alt="Cover" className="w-full h-full object-cover" />
-              ) : (
-                <ImageIcon className="w-6 h-6 text-zinc-500" />
-              )}
-            </div>
-
-            <div className="flex-1 space-y-1.5">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold cursor-pointer">
-                <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-                Change Book Cover
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleCoverUpload}
-                  className="hidden"
-                />
-              </label>
-              <p className="text-[11px] text-zinc-400">
-                Upload a custom cover image from your phone or PC
-              </p>
-            </div>
+        {/* Cover Preview + Upload & URL Controls */}
+        <div className="flex items-start gap-4 p-3.5 rounded-2xl bg-black/5 border border-black/10">
+          <div className="w-18 h-26 rounded-xl overflow-hidden border border-black/15 bg-gradient-to-br from-amber-800 to-stone-900 flex items-center justify-center shrink-0 shadow-md">
+            {coverPreview ? (
+              <img
+                src={coverPreview}
+                alt={title}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <BookOpen className="w-6 h-6 text-amber-200" />
+            )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3">
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Book Title</label>
+          <div className="flex-1 min-w-0 space-y-2">
+            <label className="w-full py-2 px-3 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition shadow-xs">
+              <ImagePlus className="w-4 h-4 shrink-0" />
+              <span>Upload Cover Image</span>
               <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs focus:outline-none focus:border-amber-500"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleCoverFilePick}
+                className="hidden"
+              />
+            </label>
+
+            <div className="relative">
+              <Link2 className="w-3.5 h-3.5 opacity-50 absolute left-2.5 top-2.5 pointer-events-none" />
+              <input
+                type="url"
+                value={coverUrl.startsWith('data:') ? '' : coverUrl}
+                onChange={(e) => {
+                  setCoverUrl(e.target.value);
+                  setCoverPreview(e.target.value);
+                }}
+                placeholder="Or paste cover URL..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-xl text-xs bg-white/80 text-zinc-900 border border-black/15 focus:outline-none"
               />
             </div>
 
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Author</label>
-              <input
-                type="text"
-                value={author}
-                onChange={(e) => setAuthor(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs focus:outline-none focus:border-amber-500"
-              />
-            </div>
+            {coverPreview && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCoverUrl('');
+                  setCoverPreview('');
+                }}
+                className="text-[11px] text-red-600 font-semibold hover:underline cursor-pointer"
+              >
+                Remove Cover
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Title & Author Inputs */}
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-bold mb-1">Book Title</label>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Enter book title"
+              className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 border border-black/15 focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+            />
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => setIsFavorite(!isFavorite)}
-              className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                isFavorite
-                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
-                  : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-              }`}
-            >
-              <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-400' : ''}`} />
-              {isFavorite ? 'In Favorites' : 'Add to Favorites'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsSubmittedToDb(!isSubmittedToDb)}
-              className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                isSubmittedToDb
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                  : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-              }`}
-            >
-              {isSubmittedToDb ? (
-                <>
-                  <CloudOff className="w-3.5 h-3.5" />
-                  Remove from DB
-                </>
-              ) : (
-                <>
-                  <CloudUpload className="w-3.5 h-3.5" />
-                  Upload to DB
-                </>
-              )}
-            </button>
+          <div>
+            <label className="block text-xs font-bold mb-1">Author Name</label>
+            <input
+              type="text"
+              value={author}
+              onChange={(e) => setAuthor(e.target.value)}
+              placeholder="Enter author name"
+              className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 border border-black/15 focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+            />
           </div>
+        </div>
 
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-zinc-800">
-            <button
-              type="button"
-              onClick={handleDelete}
-              className="px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete Book
-            </button>
+        {/* Favorite Toggle */}
+        <button
+          type="button"
+          onClick={() => setIsFavorite(!isFavorite)}
+          className={`w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+            isFavorite
+              ? 'bg-rose-500/15 border-rose-500/40 text-rose-700'
+              : 'bg-black/5 border-black/10 hover:bg-black/10'
+          }`}
+        >
+          <Heart className={`w-4 h-4 ${isFavorite ? 'fill-rose-600 text-rose-600' : ''}`} />
+          <span>{isFavorite ? 'Starred in Favorites ✓' : 'Add to Favorites'}</span>
+        </button>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Check className="w-4 h-4" />
-              {saving ? 'Saving...' : 'Save Changes'}
-            </button>
-          </div>
-        </form>
-      </div>
+        {/* Bottom Actions */}
+        <div className="flex items-center justify-between gap-2 pt-3 border-t border-black/10">
+          <button
+            type="button"
+            onClick={handleDelete}
+            className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete Book
+          </button>
+
+          <button
+            type="submit"
+            disabled={saving}
+            style={{
+              backgroundColor: shelfTheme?.accentBg || '#b45309',
+              color: shelfTheme?.accentText || '#ffffff',
+            }}
+            className="px-5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
+          >
+            <Check className="w-4 h-4" /> {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

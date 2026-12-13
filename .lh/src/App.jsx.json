@@ -3,7 +3,7 @@
     "activeCommit": 0,
     "commits": [
         {
-            "activePatchIndex": 9,
+            "activePatchIndex": 11,
             "patches": [
                 {
                     "date": 1796960552147,
@@ -44,6 +44,14 @@
                 {
                     "date": 1797016994624,
                     "content": "Index: \n===================================================================\n--- \n+++ \n@@ -287,9 +287,9 @@\n \n   return (\n     <div\n       style={{ backgroundColor: shelfTheme.pageBg, color: shelfTheme.cardText }}\n-      className=\"h-screen w-full overflow-hidden flex flex-col transition-colors duration-300\"\n+      className=\"h-[100dvh] w-full overflow-hidden overscroll-none flex flex-col transition-colors duration-300\"\n     >\n       <div className=\"shrink-0\">\n         <Navbar\n           activeSection={activeSection}\n"
+                },
+                {
+                    "date": 1797149671680,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -14,10 +14,11 @@\n import UnifiedShelfCabinet from './components/shelf/UnifiedShelfCabinet';\n import BookSettingsModal from './components/shelf/BookSettingsModal';\n import ReaderWorkspace from './components/reader/ReaderWorkspace';\n import { Upload } from 'lucide-react';\n+import { useUserSession } from './hooks/useUserSession';\n+import UserProfileModal from './components/UserProfileModal';\n \n-\n export default function App() {\n   const [showSplash, setShowSplash] = useState(true);\n   const [shelfThemeId, setShelfThemeId] = useState('day');\n   const [activeSection, setActiveSection] = useState('anant');\n"
+                },
+                {
+                    "date": 1797149695949,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n@@ -39,8 +39,9 @@\n   const [activeBook, setActiveBook] = useState(null);\n   const [settingsBook, setSettingsBook] = useState(null);\n   const [loadingCatalogBookId, setLoadingCatalogBookId] = useState(null);\n   const [statusBanner, setStatusBanner] = useState('');\n+  \n \n   const shelfTheme = SHELF_THEMES[shelfThemeId] || SHELF_THEMES.day;\n \n   const showToast = (msg) => {\n"
                 }
             ],
             "date": 1796960552147,
