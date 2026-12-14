@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { getAllOfflineBooks, saveBookOffline, updateOfflineBook } from './db/offlineDb';
 import { downloadExternalBookBlob } from './services/externalBooksApi';
 import { SHELF_THEMES } from './config/shelfThemes';
 import { useExternalLibraries } from './hooks/useExternalLibraries';
 import { useAutoCloudSync } from './hooks/useAutoCloudSync';
+import { usePwaInstall } from './hooks/usePwaInstall';
 import { buildLibraryViewData } from './utils/librarySections';
 import SplashLoader from './components/common/SplashLoader';
 import Navbar from './components/common/Navbar';
@@ -13,22 +14,33 @@ import CloudSyncModal from './components/common/CloudSyncModal';
 import UploadBookModal from './components/common/UploadBookModal';
 import TransferProgressBar from './components/common/TransferProgressBar';
 import ShelfLoadingState from './components/common/ShelfLoadingState';
+import InstallAppBanner from './components/common/InstallAppBanner';
+import UserOnboardingTour from './components/common/UserOnboardingTour';
 import UnifiedShelfCabinet from './components/shelf/UnifiedShelfCabinet';
 import BookSettingsModal from './components/shelf/BookSettingsModal';
 import ReaderWorkspace from './components/reader/ReaderWorkspace';
-import { Upload } from 'lucide-react';
+import { Upload, WifiOff } from 'lucide-react';
 import { useUserSession } from './hooks/useUserSession';
 import AuthPage from './pages/AuthPage';
 import UserDashboardPage from './pages/UserDashboardPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
+import LegalInfoPage from './pages/LegalInfoPage';
 
 export default function App() {
   const [routePath, setRoutePath] = useState(() => window.location.pathname || '/');
   const [showSplash, setShowSplash] = useState(() => window.location.pathname === '/');
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+
   const [shelfThemeId, setShelfThemeId] = useState('day');
-  const [activeSection, setActiveSection] = useState('anant');
+  const [activeSection, setActiveSection] = useState(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'myupload' : 'anant'
+  );
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isCloudSyncOpen, setIsCloudSyncOpen] = useState(false);
+  const [forceTourOpen, setForceTourOpen] = useState(false);
+  const [isTourActive, setIsTourActive] = useState(false);
 
   const [offlineBooks, setOfflineBooks] = useState([]);
   const [adminBooks, setAdminBooks] = useState([]);
@@ -49,10 +61,21 @@ export default function App() {
 
   const shelfTheme = SHELF_THEMES[shelfThemeId] || SHELF_THEMES.day;
   const userSession = useUserSession();
+  const pwa = usePwaInstall();
+
+  const tourControls = useMemo(
+    () => ({
+      setIsMenuOpen,
+      setActiveSection,
+      setIsFilterOpen,
+    }),
+    []
+  );
 
   const navigate = useCallback((path) => {
     window.history.pushState({}, '', path);
     setRoutePath(path);
+    window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
@@ -66,12 +89,37 @@ export default function App() {
     setTimeout(() => setStatusBanner(''), 3500);
   };
 
+  useEffect(() => {
+    const handleGoOffline = () => {
+      setIsOffline(true);
+      setActiveSection('myupload');
+      showToast('You are offline. Switched to My Books.');
+    };
+
+    const handleGoOnline = () => {
+      setIsOffline(false);
+      showToast('Back online!');
+    };
+
+    window.addEventListener('offline', handleGoOffline);
+    window.addEventListener('online', handleGoOnline);
+    return () => {
+      window.removeEventListener('offline', handleGoOffline);
+      window.removeEventListener('online', handleGoOnline);
+    };
+  }, []);
+
   const loadOfflineBooks = useCallback(async () => {
     const stored = await getAllOfflineBooks();
     setOfflineBooks(stored);
   }, []);
 
   const loadMergedCatalog = useCallback(async (showLoader = false) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsCatalogLoading(false);
+      return;
+    }
+
     if (showLoader) setIsCatalogLoading(true);
     try {
       const [tgRes, dbRes] = await Promise.allSettled([
@@ -136,12 +184,14 @@ export default function App() {
     loadMergedCatalog(true);
 
     const intervalId = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
         loadMergedCatalog(false);
       }
-    }, 10000);
+    }, 15000);
 
-    const onFocus = () => loadMergedCatalog(false);
+    const onFocus = () => {
+      if (navigator.onLine) loadMergedCatalog(false);
+    };
     window.addEventListener('focus', onFocus);
 
     let bc = null;
@@ -192,12 +242,16 @@ export default function App() {
     selectedCategory,
   });
 
-  // Open an offline book and record it in Currently Reading immediately
   const handleOpenOfflineBook = async (book) => {
+    if (!book?.fileBlob) {
+      showToast('Offline file data missing for this book. Please re-download when online.');
+      return;
+    }
+
     const openedBook = {
       ...book,
       lastOpenedAt: Date.now(),
-      currentPage: Math.max(1, Number(book.currentPage || 1)),
+      currentPage: Math.max(1, Number(book.currentPage || book.lastLocation || 1)),
     };
     setActiveBook(openedBook);
     await updateOfflineBook(book.id, {
@@ -222,6 +276,12 @@ export default function App() {
         await handleOpenOfflineBook(existing);
         return;
       }
+    }
+
+    if (isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      setActiveSection('myupload');
+      showToast('You are offline. Open your saved books from My Books.');
+      return;
     }
 
     try {
@@ -306,6 +366,15 @@ export default function App() {
     );
   }
 
+  if (routePath === '/privacy' || routePath === '/terms' || routePath === '/about') {
+    return (
+      <LegalInfoPage
+        activeTab={routePath.replace('/', '')}
+        onNavigate={navigate}
+      />
+    );
+  }
+
   if (showSplash) {
     return <SplashLoader onFinish={() => setShowSplash(false)} />;
   }
@@ -337,7 +406,15 @@ export default function App() {
           shelfTheme={shelfTheme}
           user={userSession.user}
           onOpenProfile={handleProfileRouteClick}
+          pwa={pwa}
         />
+
+        {isOffline && (
+          <div className="px-3 py-1.5 bg-amber-800 text-amber-50 text-xs font-semibold flex items-center justify-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>Offline Mode • Showing your saved books in My Books</span>
+          </div>
+        )}
 
         <FilterBar
           isOpen={isFilterOpen}
@@ -378,6 +455,10 @@ export default function App() {
         shelfTheme={shelfTheme}
         user={userSession.user}
         onOpenProfile={handleProfileRouteClick}
+        pwa={pwa}
+        onReplayTour={() => setForceTourOpen(true)}
+        isTourActive={isTourActive}
+        onNavigate={navigate}
       />
 
       <main className="flex-1 min-h-0 w-full overflow-hidden">
@@ -479,17 +560,43 @@ export default function App() {
           backgroundColor: shelfTheme.headerBg,
           borderColor: shelfTheme.headerBorder,
         }}
-        className="shrink-0 py-2.5 border-t text-center text-xs opacity-80"
+        className="shrink-0 py-2 px-3 border-t flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] sm:text-xs opacity-85"
       >
-        AnantLibrary • Designed &amp; Developed by{' '}
-        <a
-          href="https://github.com/devanantpatel"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="font-bold underline"
+        <span>
+          AnantLibrary • By{' '}
+          <a
+            href="https://github.com/devanantpatel"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-bold underline"
+          >
+            AnantPatel
+          </a>
+        </span>
+        <span className="opacity-40">|</span>
+        <button
+          type="button"
+          onClick={() => navigate('/privacy')}
+          className="hover:underline font-medium cursor-pointer"
         >
-          AnantPatel
-        </a>
+          Privacy Policy
+        </button>
+        <span className="opacity-40">•</span>
+        <button
+          type="button"
+          onClick={() => navigate('/terms')}
+          className="hover:underline font-medium cursor-pointer"
+        >
+          Terms
+        </button>
+        <span className="opacity-40">•</span>
+        <button
+          type="button"
+          onClick={() => navigate('/about')}
+          className="hover:underline font-medium cursor-pointer"
+        >
+          About
+        </button>
       </footer>
 
       <CloudSyncModal
@@ -520,6 +627,19 @@ export default function App() {
       />
 
       <TransferProgressBar />
+
+      {/* Main Shelf Game Tour */}
+      <UserOnboardingTour
+        forceOpen={forceTourOpen}
+        onCloseForce={() => setForceTourOpen(false)}
+        onTourStateChange={setIsTourActive}
+        controls={tourControls}
+        pwa={pwa}
+        shelfTheme={shelfTheme}
+      />
+
+      {/* PWA Web App Install Banner */}
+      <InstallAppBanner pwa={pwa} shelfTheme={shelfTheme} />
 
       {activeBook && (
         <ReaderWorkspace

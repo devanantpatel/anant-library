@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { READER_THEMES } from '../../config/themes';
 import {
   updateBookProgress,
@@ -15,6 +15,7 @@ import TocDrawer from './TocDrawer';
 import PdfPageRenderer from './PdfPageRenderer';
 import EpubPageRenderer from './EpubPageRenderer';
 import HighlightManager from '../features/HighlightManager';
+import ReaderOnboardingTour from './ReaderOnboardingTour';
 
 export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
   const [themeId, setThemeId] = useState('day');
@@ -44,23 +45,23 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
 
   const activeTheme = READER_THEMES[themeId] || READER_THEMES.day;
 
-  const refreshAnnotations = async () => {
+  const refreshAnnotations = useCallback(async () => {
     const bms = await getBookBookmarks(book.id);
     const hls = await getBookHighlights(book.id);
     setBookmarks(bms);
     setHighlights(hls);
-  };
+  }, [book.id]);
 
   useEffect(() => {
     refreshAnnotations();
-  }, [book.id]);
+  }, [refreshAnnotations]);
 
   const goToPdfPage = async (pageNum) => {
     const safe = Math.max(1, Math.min(totalPages || pageNum, Number(pageNum)));
     setCurrentPage(safe);
     setSelectedText('');
     await updateBookProgress(book.id, safe);
-    onBookUpdated();
+    onBookUpdated?.();
   };
 
   const handleNextPage = async () => {
@@ -101,12 +102,25 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
     (bm) => String(bm.location) === String(currentLoc)
   );
 
-  const handleToggleBookmark = async () => {
+  const handleToggleBookmark = useCallback(async () => {
     const label =
       book.format === 'pdf' ? `Page ${currentPage}` : `Sheet #${epubPageCounter}`;
     await toggleBookmark(book.id, currentLoc, label);
     refreshAnnotations();
-  };
+  }, [book.format, book.id, currentLoc, currentPage, epubPageCounter, refreshAnnotations]);
+
+  const toggleDayNight = useCallback(() => {
+    setThemeId((t) => (t === 'day' ? 'night' : 'day'));
+  }, []);
+
+  const readerTourControls = useMemo(
+    () => ({
+      setIsTocOpen,
+      handleToggleBookmark,
+      toggleDayNight,
+    }),
+    [handleToggleBookmark, toggleDayNight]
+  );
 
   const handleSaveHighlight = async (text, color, note, styleType = 'highlight') => {
     const loc = book.format === 'pdf' ? currentPage : selectedCfi;
@@ -147,7 +161,6 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
     refreshAnnotations();
   };
 
-  // Remove matching highlight ONLY when user selects highlighted text & clicks the Eraser button
   const handleRemoveMatchingHighlight = async (targetText) => {
     const norm = targetText.toLowerCase().trim();
     const matches = highlights.filter(
@@ -160,7 +173,6 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
       await removeHighlight(item.id);
     }
 
-    // Unwrap <mark> or <span data-anant-color="true"> inside EPUB DOM for the selected passage
     if (book.format === 'epub' && epubContentsRef?.document) {
       try {
         const nodes = epubContentsRef.document.querySelectorAll(
@@ -212,7 +224,7 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
         isCurrentPageBookmarked={isCurrentPageBookmarked}
         onToggleBookmark={handleToggleBookmark}
         themeId={themeId}
-        onToggleDayNight={() => setThemeId((t) => (t === 'day' ? 'night' : 'day'))}
+        onToggleDayNight={toggleDayNight}
         onDecreaseFont={() => setFontSize((s) => Math.max(70, s - 10))}
         onIncreaseFont={() => setFontSize((s) => Math.min(180, s + 10))}
         theme={activeTheme}
@@ -302,6 +314,9 @@ export default function ReaderWorkspace({ book, onClose, onBookUpdated }) {
         onRemoveMatchingHighlight={handleRemoveMatchingHighlight}
         onClearSelection={() => setSelectedText('')}
       />
+
+      {/* Interactive Game-Style Reader Feature Tour */}
+      <ReaderOnboardingTour controls={readerTourControls} />
     </div>
   );
 }

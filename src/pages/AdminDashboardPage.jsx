@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Lock, Search, ShieldCheck, ArrowLeft, LogOut } from 'lucide-react';
 import AdminSidebar from '../components/admin/AdminSidebar';
 import AdminOverviewTab from '../components/admin/AdminOverviewTab';
@@ -18,7 +18,6 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   const [authLoading, setAuthLoading] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
-  // Default to dedicated 'dashboard' section showing all stats & overview
   const [activeTab, setActiveTab] = useState('dashboard');
   const [searchTerm, setSearchTerm] = useState('');
   const [books, setBooks] = useState([]);
@@ -28,6 +27,9 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+
+  const loadedFlagsRef = useRef({ books: false, storages: false, users: false });
+  const inFlightRef = useRef(false);
 
   const notify = (type, text) => {
     setBanner({ type, text });
@@ -42,55 +44,100 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       .catch(() => {});
   }, []);
 
-  const loadAllData = useCallback(
-    async (silent = false) => {
-      if (!isUnlocked) return;
+  // Fast, tab-scoped sync (only fetches what the active tab needs, avoiding redundant heavy calls)
+  const syncScopedData = useCallback(
+    async ({ silent = false, forceAll = false } = {}) => {
+      if (!isUnlocked || inFlightRef.current) return;
+      inFlightRef.current = true;
       if (!silent) setIsSyncing(true);
+
       try {
-        const [bRes, sRes, uRes] = await Promise.all([
-          fetch('/api/admin-operations?action=all-books'),
-          fetch('/api/admin-operations?action=list-storages'),
-          fetch('/api/admin-core?action=users'),
-        ]);
-        const [bData, sData, uData] = await Promise.all([bRes.json(), sRes.json(), uRes.json()]);
-        if (Array.isArray(bData.books)) setBooks(bData.books);
-        if (Array.isArray(sData.providers)) setStorages(sData.providers);
-        if (Array.isArray(uData.users)) setUsers(uData.users);
+        const needBooks =
+          forceAll ||
+          !loadedFlagsRef.current.books ||
+          ['dashboard', 'review', 'books'].includes(activeTab);
+        const needStorages =
+          forceAll ||
+          !loadedFlagsRef.current.storages ||
+          ['dashboard', 'upload', 'storages'].includes(activeTab);
+        const needUsers =
+          forceAll || !loadedFlagsRef.current.users || ['dashboard', 'users'].includes(activeTab);
+
+        const tasks = [];
+
+        if (needBooks) {
+          tasks.push(
+            fetch('/api/admin-operations?action=all-books')
+              .then((r) => r.json())
+              .then((d) => {
+                if (Array.isArray(d.books)) {
+                  setBooks(d.books);
+                  loadedFlagsRef.current.books = true;
+                }
+              })
+          );
+        }
+
+        if (needStorages) {
+          tasks.push(
+            fetch('/api/admin-operations?action=list-storages')
+              .then((r) => r.json())
+              .then((d) => {
+                if (Array.isArray(d.providers)) {
+                  setStorages(d.providers);
+                  loadedFlagsRef.current.storages = true;
+                }
+              })
+          );
+        }
+
+        if (needUsers) {
+          tasks.push(
+            fetch('/api/admin-core?action=users')
+              .then((r) => r.json())
+              .then((d) => {
+                if (Array.isArray(d.users)) {
+                  setUsers(d.users);
+                  loadedFlagsRef.current.users = true;
+                }
+              })
+          );
+        }
+
+        await Promise.all(tasks);
         setLastSyncedAt(new Date());
       } catch (err) {
         if (!silent) notify('error', err.message);
       } finally {
+        inFlightRef.current = false;
         if (!silent) setIsSyncing(false);
       }
     },
-    [isUnlocked]
+    [isUnlocked, activeTab]
   );
 
+  // Sync on unlock / tab switch + gentle 25s background poll + instant BroadcastChannel listener
   useEffect(() => {
     if (!isUnlocked) return;
-    loadAllData(false);
+    syncScopedData({ silent: loadedFlagsRef.current.books });
 
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        loadAllData(true);
+        syncScopedData({ silent: true });
       }
-    }, 6000);
-
-    const onFocus = () => loadAllData(true);
-    window.addEventListener('focus', onFocus);
+    }, 25000);
 
     let bc = null;
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel('anant_library_live_sync');
-      bc.onmessage = () => loadAllData(true);
+      bc.onmessage = () => syncScopedData({ silent: true, forceAll: true });
     }
 
     return () => {
       clearInterval(intervalId);
-      window.removeEventListener('focus', onFocus);
       if (bc) bc.close();
     };
-  }, [isUnlocked, loadAllData]);
+  }, [isUnlocked, syncScopedData]);
 
   const broadcastCatalogChange = () => {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -159,7 +206,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       if (!res.ok) throw new Error(data.error || 'Update failed');
       notify('success', msg);
       setEditingBook(null);
-      await loadAllData(false);
+      await syncScopedData({ silent: false, forceAll: false });
       broadcastCatalogChange();
     } catch (err) {
       notify('error', err.message);
@@ -179,7 +226,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       return;
     }
     notify('success', 'Book permanently deleted.');
-    await loadAllData(false);
+    setBooks((prev) => prev.filter((b) => b.id !== bookId));
     broadcastCatalogChange();
   };
 
@@ -197,7 +244,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     });
     if (res.ok) {
       notify('success', 'Storage added!');
-      await loadAllData(false);
+      await syncScopedData({ silent: false });
     }
   };
 
@@ -211,7 +258,9 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
         is_active: !currentActive,
       }),
     });
-    await loadAllData(false);
+    setStorages((prev) =>
+      prev.map((s) => (s.id === providerId ? { ...s, is_active: !currentActive } : s))
+    );
   };
 
   const handleDeleteStorage = async (providerId, name) => {
@@ -221,7 +270,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete-storage', providerId }),
     });
-    await loadAllData(false);
+    setStorages((prev) => prev.filter((s) => s.id !== providerId));
   };
 
   const handleUpdateUser = async (userId, updates, msg) => {
@@ -232,7 +281,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     });
     if (res.ok) {
       notify('success', msg);
-      await loadAllData(false);
+      await syncScopedData({ silent: false });
     }
   };
 
@@ -252,7 +301,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     });
     if (res.ok) {
       notify('success', 'User permanently deleted.');
-      await loadAllData(false);
+      setUsers((prev) => prev.filter((item) => item.id !== u.id));
       broadcastCatalogChange();
     }
   };
@@ -283,7 +332,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Restore failed');
       notify('success', `Restored ${data.restored.books} books & ${data.restored.users} users!`);
-      await loadAllData(false);
+      await syncScopedData({ silent: false, forceAll: true });
       broadcastCatalogChange();
     } catch (err) {
       notify('error', err.message);
@@ -370,7 +419,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
   const lastSyncedLabel = lastSyncedAt
     ? lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    : 'Syncing...';
+    : 'Ready';
 
   if (!isUnlocked) {
     return (
@@ -445,7 +494,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
         }}
         isSyncing={isSyncing}
         lastSyncedLabel={lastSyncedLabel}
-        onManualSync={() => loadAllData(false)}
+        onManualSync={() => syncScopedData({ silent: false, forceAll: true })}
         onBackToLibrary={() => onNavigate('/')}
         onLogout={handleAdminLogout}
       />
@@ -469,7 +518,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
                           : 'System Backup & Restore'}
             </h2>
             <p className="text-xs text-zinc-400">
-              Changes sync automatically across all open tabs and public shelves
+              Fast tab-scoped sync • Instant updates on actions
             </p>
           </div>
 
@@ -512,7 +561,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
               session={session}
               storages={storages}
               onUploaded={async () => {
-                await loadAllData(false);
+                await syncScopedData({ silent: false });
                 broadcastCatalogChange();
               }}
             />
@@ -564,6 +613,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
       <AdminBookEditorModal
         book={editingBook}
+        session={session}
         onClose={() => setEditingBook(null)}
         onSave={handleUpdateBook}
       />
