@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ePub from 'epubjs';
 
 export default function EpubPageRenderer({
@@ -18,6 +18,7 @@ export default function EpubPageRenderer({
   currentPageIndex,
 }) {
   const viewerRef = useRef(null);
+  const [epubError, setEpubError] = useState('');
 
   const applyBionicToDocument = (doc, isEnabled) => {
     if (!doc || !doc.body) return;
@@ -70,50 +71,79 @@ export default function EpubPageRenderer({
     if (!viewerRef.current || !fileBlob) return;
 
     let mounted = true;
+    setEpubError('');
     const book = ePub();
 
-    fileBlob.arrayBuffer().then((buffer) => {
-      if (!mounted) return;
-      book.open(buffer);
+    fileBlob
+      .arrayBuffer()
+      .then((buffer) => {
+        if (!mounted || !viewerRef.current) return;
 
-      const rendition = book.renderTo(viewerRef.current, {
-        width: '100%',
-        height: '100%',
-        spread: 'none',
-        flow: 'paginated',
-      });
+        // Verify ZIP/EPUB signature (PK) before opening
+        const headerBytes = new Uint8Array(buffer.slice(0, 8));
+        const isZip = headerBytes[0] === 0x50 && headerBytes[1] === 0x4b;
+        if (!isZip) {
+          setEpubError('Invalid EPUB archive. Please re-download this book.');
+          return;
+        }
 
-      renditionRef.current = rendition;
+        book.open(buffer, 'binary');
 
-      book.loaded.navigation.then((nav) => {
-        if (mounted && nav?.toc) {
-          onTocLoaded(nav.toc);
+        // Explicit pixel dimensions prevent 0px iframe collapse on iOS Safari
+        const rect = viewerRef.current.getBoundingClientRect();
+        const renderWidth = Math.max(260, Math.floor(rect.width || window.innerWidth - 32));
+        const renderHeight = Math.max(360, Math.floor(rect.height || window.innerHeight - 150));
+
+        const rendition = book.renderTo(viewerRef.current, {
+          width: renderWidth,
+          height: renderHeight,
+          spread: 'none',
+          flow: 'paginated',
+          allowScriptedContent: true,
+        });
+
+        renditionRef.current = rendition;
+
+        book.loaded.navigation
+          .then((nav) => {
+            if (mounted && nav?.toc) {
+              onTocLoaded(nav.toc);
+            }
+          })
+          .catch(() => {});
+
+        rendition.display(initialLocation || undefined);
+
+        rendition.on('relocated', (location) => {
+          if (mounted && location?.start?.cfi) {
+            onLocationChanged(location.start.cfi);
+          }
+        });
+
+        rendition.on('selected', (cfiRange, contents) => {
+          const text = contents.window.getSelection()?.toString().trim();
+          if (text && text.length > 2) {
+            onTextSelected(text, cfiRange, contents);
+          }
+        });
+
+        rendition.hooks.content.register((contents) => {
+          applyBionicToDocument(contents.document, bionicEnabled);
+        });
+      })
+      .catch((err) => {
+        if (mounted) {
+          setEpubError(err?.message || 'Unable to open EPUB file.');
         }
       });
-
-      rendition.display(initialLocation || undefined);
-
-      rendition.on('relocated', (location) => {
-        if (mounted && location?.start?.cfi) {
-          onLocationChanged(location.start.cfi);
-        }
-      });
-
-      rendition.on('selected', (cfiRange, contents) => {
-        const text = contents.window.getSelection()?.toString().trim();
-        if (text && text.length > 2) {
-          onTextSelected(text, cfiRange, contents);
-        }
-      });
-
-      rendition.hooks.content.register((contents) => {
-        applyBionicToDocument(contents.document, bionicEnabled);
-      });
-    });
 
     return () => {
       mounted = false;
-      book.destroy();
+      try {
+        book.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
     };
   }, [fileBlob]);
 
@@ -165,7 +195,16 @@ export default function EpubPageRenderer({
           <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-black/20 via-black/5 to-transparent z-20" />
         )}
 
-        <div ref={viewerRef} className="flex-1 w-full overflow-hidden" />
+        {epubError ? (
+          <div className="flex-1 flex items-center justify-center p-6 text-center text-xs text-red-700 bg-red-50">
+            <div>
+              <p className="font-bold mb-1">Could not display EPUB</p>
+              <p className="opacity-80">{epubError}</p>
+            </div>
+          </div>
+        ) : (
+          <div ref={viewerRef} className="flex-1 min-h-[360px] w-full overflow-hidden" />
+        )}
 
         <div
           style={{ borderColor: theme.border, color: theme.text }}

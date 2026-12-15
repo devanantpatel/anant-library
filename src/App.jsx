@@ -27,6 +27,32 @@ import LegalInfoPage from './pages/LegalInfoPage';
 
 const ReaderWorkspace = React.lazy(() => import('./components/reader/ReaderWorkspace'));
 
+async function detectBookFormatFromBlob(blob, fallbackFormat = 'pdf') {
+  try {
+    const headerSlice = await blob.slice(0, 1024).text();
+    const trimmedHead = headerSlice.trimStart();
+
+    if (
+      trimmedHead.toLowerCase().startsWith('<!doctype') ||
+      trimmedHead.toLowerCase().startsWith('<html')
+    ) {
+      return 'html_error';
+    }
+
+    if (headerSlice.includes('%PDF-')) {
+      return 'pdf';
+    }
+
+    const bytes = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+      return 'epub';
+    }
+  } catch {
+    // Fallback below
+  }
+  return fallbackFormat || 'pdf';
+}
+
 export default function App() {
   const [routePath, setRoutePath] = useState(() => window.location.pathname || '/');
   const [showSplash, setShowSplash] = useState(() => window.location.pathname === '/');
@@ -249,13 +275,21 @@ export default function App() {
       return;
     }
 
+    const detected = await detectBookFormatFromBlob(book.fileBlob, book.format);
+    if (detected === 'html_error') {
+      showToast('Saved file is invalid. Please re-download this book when online.');
+      return;
+    }
+
     const openedBook = {
       ...book,
+      format: detected,
       lastOpenedAt: Date.now(),
       currentPage: Math.max(1, Number(book.currentPage || book.lastLocation || 1)),
     };
     setActiveBook(openedBook);
     await updateOfflineBook(book.id, {
+      format: detected,
       lastOpenedAt: openedBook.lastOpenedAt,
       currentPage: openedBook.currentPage,
     });
@@ -267,14 +301,10 @@ export default function App() {
       (b) => b.title.toLowerCase() === catalogItem.title.toLowerCase()
     );
 
-    if (existing?.fileBlob) {
-      const cachedHead = await existing.fileBlob.slice(0, 32).text();
-      const isCorruptHtml =
-        cachedHead.trimStart().toLowerCase().startsWith('<!doctype') ||
-        cachedHead.trimStart().toLowerCase().startsWith('<html');
-
-      if (!isCorruptHtml && existing.fileBlob.size > 100) {
-        await handleOpenOfflineBook(existing);
+    if (existing?.fileBlob && existing.fileBlob.size > 100) {
+      const existingFormat = await detectBookFormatFromBlob(existing.fileBlob, existing.format);
+      if (existingFormat !== 'html_error') {
+        await handleOpenOfflineBook({ ...existing, format: existingFormat });
         return;
       }
     }
@@ -288,24 +318,10 @@ export default function App() {
     try {
       showToast(`Downloading "${catalogItem.title}"... Please wait`);
       const blob = await downloadExternalBookBlob(catalogItem.epubUrl, catalogItem.title);
+      const detectedFormat = await detectBookFormatFromBlob(blob, catalogItem.format);
 
-      const headerSlice = await blob.slice(0, 32).text();
-      const trimmedHead = headerSlice.trimStart();
-
-      if (
-        trimmedHead.toLowerCase().startsWith('<!doctype') ||
-        trimmedHead.toLowerCase().startsWith('<html')
-      ) {
+      if (detectedFormat === 'html_error') {
         throw new Error('Downloaded file is an HTML page, not a valid PDF/EPUB.');
-      }
-
-      let detectedFormat = catalogItem.format;
-      if (trimmedHead.startsWith('%PDF')) {
-        detectedFormat = 'pdf';
-      } else if (trimmedHead.startsWith('PK')) {
-        detectedFormat = 'epub';
-      } else if (!detectedFormat) {
-        detectedFormat = 'pdf';
       }
 
       const typedBlob = new Blob([blob], {

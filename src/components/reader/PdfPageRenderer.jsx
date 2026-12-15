@@ -21,62 +21,79 @@ export default function PdfPageRenderer({
   const canvasBoxRef = useRef(null);
   const [pdfDoc, setPdfDoc] = useState(null);
   const [rendering, setRendering] = useState(false);
+  const [pdfError, setPdfError] = useState('');
 
-  // 1. Load PDF & Extract Chapters
+  // 1. Load PDF & Extract Chapters (iOS Safari safe Uint8Array copy)
   useEffect(() => {
     let active = true;
+    setPdfError('');
 
     async function loadPdf() {
-      const arrayBuffer = await fileBlob.arrayBuffer();
-      const loaded = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      if (!active) return;
-
-      setPdfDoc(loaded);
-      onTotalPagesLoaded(loaded.numPages);
-
       try {
-        const outline = await loaded.getOutline();
-        if (outline && outline.length > 0 && onTocLoaded) {
-          const resolvedChapters = [];
-          for (const item of outline) {
-            let pageNum = 1;
-            try {
-              const dest =
-                typeof item.dest === 'string'
-                  ? await loaded.getDestination(item.dest)
-                  : item.dest;
-              if (dest && dest[0]) {
-                const pageIndex = await loaded.getPageIndex(dest[0]);
-                pageNum = pageIndex + 1;
+        if (!fileBlob) throw new Error('Book file is empty.');
+        const rawBuffer = await fileBlob.arrayBuffer();
+        const typedData = new Uint8Array(rawBuffer);
+
+        const loadingTask = pdfjsLib.getDocument({
+          data: typedData,
+          useWorkerFetch: false,
+          isEvalSupported: false,
+        });
+
+        const loaded = await loadingTask.promise;
+        if (!active) return;
+
+        setPdfDoc(loaded);
+        onTotalPagesLoaded(loaded.numPages);
+
+        try {
+          const outline = await loaded.getOutline();
+          if (outline && outline.length > 0 && onTocLoaded) {
+            const resolvedChapters = [];
+            for (const item of outline) {
+              let pageNum = 1;
+              try {
+                const dest =
+                  typeof item.dest === 'string'
+                    ? await loaded.getDestination(item.dest)
+                    : item.dest;
+                if (dest && dest[0]) {
+                  const pageIndex = await loaded.getPageIndex(dest[0]);
+                  pageNum = pageIndex + 1;
+                }
+              } catch {
+                // Fallback
               }
-            } catch {
-              // Fallback
+              resolvedChapters.push({
+                label: `${item.title} (Pg ${pageNum})`,
+                href: pageNum,
+              });
             }
-            resolvedChapters.push({
-              label: `${item.title} (Pg ${pageNum})`,
-              href: pageNum,
+            if (active && resolvedChapters.length > 0) {
+              onTocLoaded(resolvedChapters);
+              return;
+            }
+          }
+        } catch {
+          // Fallback below
+        }
+
+        if (active && onTocLoaded) {
+          const step = loaded.numPages > 50 ? 15 : 10;
+          const fallbackChapters = [];
+          for (let p = 1; p <= loaded.numPages; p += step) {
+            const endP = Math.min(loaded.numPages, p + step - 1);
+            fallbackChapters.push({
+              label: `Section ${fallbackChapters.length + 1} (Pages ${p}–${endP})`,
+              href: p,
             });
           }
-          if (active && resolvedChapters.length > 0) {
-            onTocLoaded(resolvedChapters);
-            return;
-          }
+          onTocLoaded(fallbackChapters);
         }
-      } catch {
-        // Fallback below
-      }
-
-      if (active && onTocLoaded) {
-        const step = loaded.numPages > 50 ? 15 : 10;
-        const fallbackChapters = [];
-        for (let p = 1; p <= loaded.numPages; p += step) {
-          const endP = Math.min(loaded.numPages, p + step - 1);
-          fallbackChapters.push({
-            label: `Section ${fallbackChapters.length + 1} (Pages ${p}–${endP})`,
-            href: p,
-          });
+      } catch (err) {
+        if (active) {
+          setPdfError(err?.message || 'Unable to render PDF on this browser.');
         }
-        onTocLoaded(fallbackChapters);
       }
     }
 
@@ -86,7 +103,7 @@ export default function PdfPageRenderer({
     };
   }, [fileBlob]);
 
-  // 2. Render PDF Canvas + Selectable Text Layer
+  // 2. Render PDF Canvas + Selectable Text Layer (Capped DPR for iOS Safari Canvas Limit)
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
@@ -97,7 +114,7 @@ export default function PdfPageRenderer({
         const safePage = Math.max(1, Math.min(currentPage, pdfDoc.numPages));
         const page = await pdfDoc.getPage(safePage);
 
-        const containerWidth = Math.min(window.innerWidth - 32, 760);
+        const containerWidth = Math.min(window.innerWidth - 28, 760);
         const unscaledViewport = page.getViewport({ scale: 1 });
         const scale = (containerWidth / unscaledViewport.width) * fontSizeScale;
         const viewport = page.getViewport({ scale });
@@ -107,7 +124,8 @@ export default function PdfPageRenderer({
         if (!canvas || cancelled) return;
 
         const context = canvas.getContext('2d');
-        const outputScale = window.devicePixelRatio || 1;
+        // Cap DPR at 2 so iOS Safari never blanks out oversized canvases
+        const outputScale = Math.min(window.devicePixelRatio || 1, 2);
 
         const cssWidth = Math.floor(viewport.width);
         const cssHeight = Math.floor(viewport.height);
@@ -176,6 +194,10 @@ export default function PdfPageRenderer({
             textLayerDiv.appendChild(span);
           });
         }
+      } catch (err) {
+        if (!cancelled) {
+          setPdfError(err?.message || 'Failed to render PDF page.');
+        }
       } finally {
         if (!cancelled) setRendering(false);
       }
@@ -187,7 +209,6 @@ export default function PdfPageRenderer({
     };
   }, [pdfDoc, currentPage, fontSizeScale]);
 
-  // Only triggers when the user actually selects text (simple taps do nothing)
   const handleSelectionCheck = () => {
     const selection = window.getSelection();
     const rawText = selection?.toString() || '';
@@ -230,53 +251,56 @@ export default function PdfPageRenderer({
     >
       <div
         ref={pageWrapperRef}
-        className="relative rounded-xl overflow-hidden shadow-2xl border border-black/15 flex flex-col"
+        className="relative rounded-xl overflow-hidden shadow-2xl border border-black/15 flex flex-col bg-white"
       >
-        <div ref={canvasBoxRef} className="relative">
-          {/* Base PDF Canvas */}
-          <div style={{ filter: getThemeFilter() }}>
-            <canvas ref={canvasRef} className="block max-w-full h-auto" />
+        {pdfError ? (
+          <div className="p-6 max-w-sm text-center text-xs text-red-700 bg-red-50">
+            <p className="font-bold mb-1">Could not display PDF page</p>
+            <p className="opacity-80">{pdfError}</p>
           </div>
+        ) : (
+          <div ref={canvasBoxRef} className="relative min-h-[360px]">
+            <div style={{ filter: getThemeFilter() }}>
+              <canvas ref={canvasRef} className="block max-w-full h-auto" />
+            </div>
 
-          {/* Permanent Highlights & Text Color Layer */}
-          <div className="pointer-events-none absolute inset-0 z-10">
-            {pageHighlights.map((hl) =>
-              (hl.rects || []).map((rect, idx) =>
-                hl.styleType === 'text-color' ? (
-                  <div
-                    key={`${hl.id}-${idx}`}
-                    style={{
-                      left: `${rect.left}%`,
-                      top: `${rect.top}%`,
-                      width: `${rect.width}%`,
-                      height: `${rect.height}%`,
-                      backgroundColor: hl.color,
-                      mixBlendMode: theme.id === 'night' ? 'multiply' : 'screen',
-                    }}
-                    className="absolute"
-                  />
-                ) : (
-                  <div
-                    key={`${hl.id}-${idx}`}
-                    style={{
-                      left: `${rect.left}%`,
-                      top: `${rect.top}%`,
-                      width: `${rect.width}%`,
-                      height: `${rect.height}%`,
-                      backgroundColor: `${hl.color}55`,
-                    }}
-                    className="absolute rounded-xs"
-                  />
+            <div className="pointer-events-none absolute inset-0 z-10">
+              {pageHighlights.map((hl) =>
+                (hl.rects || []).map((rect, idx) =>
+                  hl.styleType === 'text-color' ? (
+                    <div
+                      key={`${hl.id}-${idx}`}
+                      style={{
+                        left: `${rect.left}%`,
+                        top: `${rect.top}%`,
+                        width: `${rect.width}%`,
+                        height: `${rect.height}%`,
+                        backgroundColor: hl.color,
+                        mixBlendMode: theme.id === 'night' ? 'multiply' : 'screen',
+                      }}
+                      className="absolute"
+                    />
+                  ) : (
+                    <div
+                      key={`${hl.id}-${idx}`}
+                      style={{
+                        left: `${rect.left}%`,
+                        top: `${rect.top}%`,
+                        width: `${rect.width}%`,
+                        height: `${rect.height}%`,
+                        backgroundColor: `${hl.color}55`,
+                      }}
+                      className="absolute rounded-xs"
+                    />
+                  )
                 )
-              )
-            )}
+              )}
+            </div>
+
+            <div ref={textLayerRef} className="pdf-text-layer z-20" />
           </div>
+        )}
 
-          {/* Transparent Selectable Text Layer */}
-          <div ref={textLayerRef} className="pdf-text-layer z-20" />
-        </div>
-
-        {/* Bottom Page Divider Line & Page Counter */}
         <div
           style={{ backgroundColor: theme.uiBg, color: theme.text, borderColor: theme.border }}
           className="px-4 py-1.5 border-t-2 flex items-center justify-between text-[10px] font-bold"
