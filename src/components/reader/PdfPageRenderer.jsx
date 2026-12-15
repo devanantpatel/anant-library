@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export default function PdfPageRenderer({
   fileBlob,
@@ -23,7 +23,6 @@ export default function PdfPageRenderer({
   const [rendering, setRendering] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
-  // 1. Load PDF & Extract Chapters (iOS Safari safe Uint8Array copy)
   useEffect(() => {
     let active = true;
     setPdfError('');
@@ -103,7 +102,6 @@ export default function PdfPageRenderer({
     };
   }, [fileBlob]);
 
-  // 2. Render PDF Canvas + Selectable Text Layer (Capped DPR for iOS Safari Canvas Limit)
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
@@ -124,7 +122,6 @@ export default function PdfPageRenderer({
         if (!canvas || cancelled) return;
 
         const context = canvas.getContext('2d');
-        // Cap DPR at 2 so iOS Safari never blanks out oversized canvases
         const outputScale = Math.min(window.devicePixelRatio || 1, 2);
 
         const cssWidth = Math.floor(viewport.width);

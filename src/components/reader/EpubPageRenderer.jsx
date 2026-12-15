@@ -19,6 +19,7 @@ export default function EpubPageRenderer({
 }) {
   const viewerRef = useRef(null);
   const [epubError, setEpubError] = useState('');
+  const [isLoadingEpub, setIsLoadingEpub] = useState(true);
 
   const applyBionicToDocument = (doc, isEnabled) => {
     if (!doc || !doc.body) return;
@@ -72,24 +73,26 @@ export default function EpubPageRenderer({
 
     let mounted = true;
     setEpubError('');
+    setIsLoadingEpub(true);
     const book = ePub();
 
     fileBlob
       .arrayBuffer()
-      .then((buffer) => {
+      .then(async (buffer) => {
         if (!mounted || !viewerRef.current) return;
 
-        // Verify ZIP/EPUB signature (PK) before opening
-        const headerBytes = new Uint8Array(buffer.slice(0, 8));
+        const headerBytes = new Uint8Array(buffer.slice(0, 4));
         const isZip = headerBytes[0] === 0x50 && headerBytes[1] === 0x4b;
         if (!isZip) {
           setEpubError('Invalid EPUB archive. Please re-download this book.');
+          setIsLoadingEpub(false);
           return;
         }
 
-        book.open(buffer, 'binary');
+        // Open ArrayBuffer directly (do NOT pass 'binary', which expects a string)
+        await book.open(buffer);
+        if (!mounted || !viewerRef.current) return;
 
-        // Explicit pixel dimensions prevent 0px iframe collapse on iOS Safari
         const rect = viewerRef.current.getBoundingClientRect();
         const renderWidth = Math.max(260, Math.floor(rect.width || window.innerWidth - 32));
         const renderHeight = Math.max(360, Math.floor(rect.height || window.innerHeight - 150));
@@ -104,6 +107,17 @@ export default function EpubPageRenderer({
 
         renditionRef.current = rendition;
 
+        rendition.themes.default({
+          body: {
+            background: `${theme.pageBg} !important`,
+            color: `${theme.text} !important`,
+            'font-family': 'Georgia, serif !important',
+            'line-height': '1.75 !important',
+            padding: '18px 20px !important',
+          },
+        });
+        rendition.themes.fontSize(`${fontSizePercent}%`);
+
         book.loaded.navigation
           .then((nav) => {
             if (mounted && nav?.toc) {
@@ -112,11 +126,16 @@ export default function EpubPageRenderer({
           })
           .catch(() => {});
 
-        rendition.display(initialLocation || undefined);
+        rendition.on('rendered', () => {
+          if (mounted) setIsLoadingEpub(false);
+        });
 
         rendition.on('relocated', (location) => {
-          if (mounted && location?.start?.cfi) {
-            onLocationChanged(location.start.cfi);
+          if (mounted) {
+            setIsLoadingEpub(false);
+            if (location?.start?.cfi) {
+              onLocationChanged(location.start.cfi);
+            }
           }
         });
 
@@ -130,9 +149,13 @@ export default function EpubPageRenderer({
         rendition.hooks.content.register((contents) => {
           applyBionicToDocument(contents.document, bionicEnabled);
         });
+
+        await rendition.display(initialLocation || undefined);
+        if (mounted) setIsLoadingEpub(false);
       })
       .catch((err) => {
         if (mounted) {
+          setIsLoadingEpub(false);
           setEpubError(err?.message || 'Unable to open EPUB file.');
         }
       });
@@ -157,7 +180,7 @@ export default function EpubPageRenderer({
         color: `${theme.text} !important`,
         'font-family': 'Georgia, serif !important',
         'line-height': '1.75 !important',
-        padding: '18px 24px !important',
+        padding: '18px 20px !important',
       },
     });
     rendition.themes.fontSize(`${fontSizePercent}%`);
@@ -203,7 +226,14 @@ export default function EpubPageRenderer({
             </div>
           </div>
         ) : (
-          <div ref={viewerRef} className="flex-1 min-h-[360px] w-full overflow-hidden" />
+          <div className="relative flex-1 min-h-[360px] w-full overflow-hidden">
+            {isLoadingEpub && (
+              <div className="absolute inset-0 flex items-center justify-center text-xs font-semibold opacity-70 pointer-events-none z-10">
+                Opening EPUB chapters...
+              </div>
+            )}
+            <div ref={viewerRef} className="w-full h-full overflow-hidden" />
+          </div>
         )}
 
         <div
