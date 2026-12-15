@@ -4,6 +4,89 @@ import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+let sharedWorkerPort = null;
+let workerFailedPermanently = false;
+
+function getPolyfilledPdfWorkerPort() {
+  if (workerFailedPermanently || typeof Worker === 'undefined') return null;
+  if (sharedWorkerPort) return sharedWorkerPort;
+
+  try {
+    const resolvedWorkerUrl = new URL(pdfWorkerUrl, window.location.origin).href;
+    const bootstrapCode = `
+      if (typeof Promise !== 'undefined' && !Promise.withResolvers) {
+        Promise.withResolvers = function () {
+          var resolve, reject;
+          var promise = new Promise(function (res, rej) {
+            resolve = res;
+            reject = rej;
+          });
+          return { promise: promise, resolve: resolve, reject: reject };
+        };
+      }
+      if (typeof self.Iterator === 'undefined') {
+        self.Iterator = function () {};
+        self.Iterator.from = function (it) {
+          return it && typeof it[Symbol.iterator] === 'function' ? it[Symbol.iterator]() : it;
+        };
+      }
+      import(${JSON.stringify(resolvedWorkerUrl)});
+    `;
+    const blob = new Blob([bootstrapCode], { type: 'application/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
+    const worker = new Worker(blobUrl, { type: 'module' });
+    worker.onerror = () => {
+      workerFailedPermanently = true;
+      sharedWorkerPort = null;
+    };
+    sharedWorkerPort = worker;
+    return sharedWorkerPort;
+  } catch {
+    workerFailedPermanently = true;
+    return null;
+  }
+}
+
+async function readBlobToUint8Array(blob) {
+  if (typeof blob.arrayBuffer === 'function') {
+    try {
+      const buf = await blob.arrayBuffer();
+      return new Uint8Array(buf);
+    } catch {
+      // Fallback to FileReader for older iOS Safari IndexedDB Blobs
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result));
+    reader.onerror = () => reject(new Error('Unable to read stored book file.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function loadWithTimeout(loadingTask, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        loadingTask.destroy();
+      } catch {
+        // Ignore
+      }
+      reject(new Error('WORKER_TIMEOUT'));
+    }, ms);
+
+    loadingTask.promise
+      .then((doc) => {
+        clearTimeout(timer);
+        resolve(doc);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export default function PdfPageRenderer({
   fileBlob,
   currentPage,
@@ -23,25 +106,51 @@ export default function PdfPageRenderer({
   const [rendering, setRendering] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
+  // 1. Load PDF with Automatic Worker -> Main-Thread Fallback for all iOS Versions
   useEffect(() => {
     let active = true;
+    let currentDoc = null;
     setPdfError('');
 
     async function loadPdf() {
       try {
         if (!fileBlob) throw new Error('Book file is empty.');
-        const rawBuffer = await fileBlob.arrayBuffer();
-        const typedData = new Uint8Array(rawBuffer);
+        const typedData = await readBlobToUint8Array(fileBlob);
 
-        const loadingTask = pdfjsLib.getDocument({
-          data: typedData,
-          useWorkerFetch: false,
-          isEvalSupported: false,
-        });
+        let loaded = null;
+        const workerPort = getPolyfilledPdfWorkerPort();
 
-        const loaded = await loadingTask.promise;
-        if (!active) return;
+        if (workerPort) {
+          try {
+            const task = pdfjsLib.getDocument({
+              data: typedData.slice(),
+              workerPort,
+              useWorkerFetch: false,
+              isEvalSupported: false,
+            });
+            loaded = await loadWithTimeout(task, 3500);
+          } catch {
+            // Worker rejected or timed out on older iOS Safari; switch cleanly to main-thread mode
+            workerFailedPermanently = true;
+            sharedWorkerPort = null;
+          }
+        }
 
+        if (!loaded) {
+          const fallbackTask = pdfjsLib.getDocument({
+            data: typedData.slice(),
+            useWorkerFetch: false,
+            isEvalSupported: false,
+          });
+          loaded = await fallbackTask.promise;
+        }
+
+        if (!active) {
+          loaded.destroy?.();
+          return;
+        }
+
+        currentDoc = loaded;
         setPdfDoc(loaded);
         onTotalPagesLoaded(loaded.numPages);
 
@@ -99,18 +208,30 @@ export default function PdfPageRenderer({
     loadPdf();
     return () => {
       active = false;
+      if (currentDoc) {
+        try {
+          currentDoc.destroy();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
     };
   }, [fileBlob]);
 
+  // 2. Render PDF Canvas + Memory-Safe Cleanup for Older iPhones
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
+    let renderTask = null;
+    let activePage = null;
 
     async function renderPage() {
       setRendering(true);
       try {
         const safePage = Math.max(1, Math.min(currentPage, pdfDoc.numPages));
         const page = await pdfDoc.getPage(safePage);
+        if (cancelled) return;
+        activePage = page;
 
         const containerWidth = Math.min(window.innerWidth - 28, 760);
         const unscaledViewport = page.getViewport({ scale: 1 });
@@ -134,11 +255,12 @@ export default function PdfPageRenderer({
 
         const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
 
-        await page.render({
+        renderTask = page.render({
           canvasContext: context,
           transform,
           viewport,
-        }).promise;
+        });
+        await renderTask.promise;
 
         if (textLayerDiv && !cancelled) {
           textLayerDiv.innerHTML = '';
@@ -192,7 +314,7 @@ export default function PdfPageRenderer({
           });
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && err?.name !== 'RenderingCancelledException') {
           setPdfError(err?.message || 'Failed to render PDF page.');
         }
       } finally {
@@ -203,6 +325,16 @@ export default function PdfPageRenderer({
     renderPage();
     return () => {
       cancelled = true;
+      try {
+        renderTask?.cancel?.();
+      } catch {
+        // Ignore
+      }
+      try {
+        activePage?.cleanup?.();
+      } catch {
+        // Ignore
+      }
     };
   }, [pdfDoc, currentPage, fontSizeScale]);
 
