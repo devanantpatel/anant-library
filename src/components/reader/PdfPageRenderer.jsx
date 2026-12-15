@@ -1,89 +1,67 @@
 import React, { useEffect, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+const PDFJS_CDN_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+const PDFJS_CDN_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-let sharedWorkerPort = null;
-let workerFailedPermanently = false;
+let pdfjsReadyPromise = null;
 
-function getPolyfilledPdfWorkerPort() {
-  if (workerFailedPermanently || typeof Worker === 'undefined') return null;
-  if (sharedWorkerPort) return sharedWorkerPort;
-
-  try {
-    const resolvedWorkerUrl = new URL(pdfWorkerUrl, window.location.origin).href;
-    const bootstrapCode = `
-      if (typeof Promise !== 'undefined' && !Promise.withResolvers) {
-        Promise.withResolvers = function () {
-          var resolve, reject;
-          var promise = new Promise(function (res, rej) {
-            resolve = res;
-            reject = rej;
-          });
-          return { promise: promise, resolve: resolve, reject: reject };
-        };
-      }
-      if (typeof self.Iterator === 'undefined') {
-        self.Iterator = function () {};
-        self.Iterator.from = function (it) {
-          return it && typeof it[Symbol.iterator] === 'function' ? it[Symbol.iterator]() : it;
-        };
-      }
-      import(${JSON.stringify(resolvedWorkerUrl)});
-    `;
-    const blob = new Blob([bootstrapCode], { type: 'application/javascript' });
-    const blobUrl = URL.createObjectURL(blob);
-    const worker = new Worker(blobUrl, { type: 'module' });
-    worker.onerror = () => {
-      workerFailedPermanently = true;
-      sharedWorkerPort = null;
-    };
-    sharedWorkerPort = worker;
-    return sharedWorkerPort;
-  } catch {
-    workerFailedPermanently = true;
-    return null;
+function loadSafariSafePdfJs() {
+  if (typeof window !== 'undefined' && window.pdfjsLib) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER;
+    return Promise.resolve(window.pdfjsLib);
   }
+  if (pdfjsReadyPromise) return pdfjsReadyPromise;
+
+  pdfjsReadyPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${PDFJS_CDN_SCRIPT}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER;
+        resolve(window.pdfjsLib);
+      });
+      existing.addEventListener('error', () => reject(new Error('Failed to load PDF engine.')));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = PDFJS_CDN_SCRIPT;
+    script.async = true;
+    script.onload = () => {
+      if (window.pdfjsLib) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER;
+        resolve(window.pdfjsLib);
+      } else {
+        reject(new Error('PDF engine initialized empty.'));
+      }
+    };
+    script.onerror = () => {
+      pdfjsReadyPromise = null;
+      reject(new Error('Network error while loading PDF engine.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return pdfjsReadyPromise;
 }
 
 async function readBlobToUint8Array(blob) {
+  if (blob instanceof ArrayBuffer) return new Uint8Array(blob);
+  if (ArrayBuffer.isView(blob)) {
+    return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+  }
   if (typeof blob.arrayBuffer === 'function') {
     try {
       const buf = await blob.arrayBuffer();
       return new Uint8Array(buf);
     } catch {
-      // Fallback to FileReader for older iOS Safari IndexedDB Blobs
+      // Fallback for iOS WebKit
     }
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(new Uint8Array(reader.result));
-    reader.onerror = () => reject(new Error('Unable to read stored book file.'));
+    reader.onerror = () => reject(new Error('Unable to read book file.'));
     reader.readAsArrayBuffer(blob);
-  });
-}
-
-function loadWithTimeout(loadingTask, ms) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      try {
-        loadingTask.destroy();
-      } catch {
-        // Ignore
-      }
-      reject(new Error('WORKER_TIMEOUT'));
-    }, ms);
-
-    loadingTask.promise
-      .then((doc) => {
-        clearTimeout(timer);
-        resolve(doc);
-      })
-      .catch((err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
   });
 }
 
@@ -102,11 +80,12 @@ export default function PdfPageRenderer({
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
   const canvasBoxRef = useRef(null);
+  const pdfLibRef = useRef(null);
   const [pdfDoc, setPdfDoc] = useState(null);
   const [rendering, setRendering] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
-  // 1. Load PDF with Automatic Worker -> Main-Thread Fallback for all iOS Versions
+  // 1. Load PDF using iOS 15-18 compatible PDF.js v3.11.174
   useEffect(() => {
     let active = true;
     let currentDoc = null;
@@ -115,36 +94,19 @@ export default function PdfPageRenderer({
     async function loadPdf() {
       try {
         if (!fileBlob) throw new Error('Book file is empty.');
+        const pdfjsLib = await loadSafariSafePdfJs();
+        if (!active) return;
+        pdfLibRef.current = pdfjsLib;
+
         const typedData = await readBlobToUint8Array(fileBlob);
+        if (!active) return;
 
-        let loaded = null;
-        const workerPort = getPolyfilledPdfWorkerPort();
+        const loadingTask = pdfjsLib.getDocument({
+          data: typedData,
+          isEvalSupported: false,
+        });
 
-        if (workerPort) {
-          try {
-            const task = pdfjsLib.getDocument({
-              data: typedData.slice(),
-              workerPort,
-              useWorkerFetch: false,
-              isEvalSupported: false,
-            });
-            loaded = await loadWithTimeout(task, 3500);
-          } catch {
-            // Worker rejected or timed out on older iOS Safari; switch cleanly to main-thread mode
-            workerFailedPermanently = true;
-            sharedWorkerPort = null;
-          }
-        }
-
-        if (!loaded) {
-          const fallbackTask = pdfjsLib.getDocument({
-            data: typedData.slice(),
-            useWorkerFetch: false,
-            isEvalSupported: false,
-          });
-          loaded = await fallbackTask.promise;
-        }
-
+        const loaded = await loadingTask.promise;
         if (!active) {
           loaded.destroy?.();
           return;
@@ -212,15 +174,15 @@ export default function PdfPageRenderer({
         try {
           currentDoc.destroy();
         } catch {
-          // Ignore cleanup errors
+          // Ignore
         }
       }
     };
   }, [fileBlob]);
 
-  // 2. Render PDF Canvas + Memory-Safe Cleanup for Older iPhones
+  // 2. Render PDF Canvas + Text Layer
   useEffect(() => {
-    if (!pdfDoc || !canvasRef.current) return;
+    if (!pdfDoc || !canvasRef.current || !pdfLibRef.current) return;
     let cancelled = false;
     let renderTask = null;
     let activePage = null;
@@ -228,6 +190,7 @@ export default function PdfPageRenderer({
     async function renderPage() {
       setRendering(true);
       try {
+        const pdfjsLib = pdfLibRef.current;
         const safePage = Math.max(1, Math.min(currentPage, pdfDoc.numPages));
         const page = await pdfDoc.getPage(safePage);
         if (cancelled) return;

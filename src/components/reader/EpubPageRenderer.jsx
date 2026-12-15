@@ -3,45 +3,23 @@ import ePub from 'epubjs';
 
 async function readBookBuffer(fileData) {
   if (!fileData) throw new Error('Book file data is missing.');
-
-  // If already stored as ArrayBuffer or Uint8Array
-  if (fileData instanceof ArrayBuffer) {
-    return fileData.slice(0);
-  }
+  if (fileData instanceof ArrayBuffer) return fileData.slice(0);
   if (ArrayBuffer.isView(fileData)) {
     return fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength);
   }
-
-  // Try native arrayBuffer() first
   if (typeof fileData.arrayBuffer === 'function') {
     try {
       return await fileData.arrayBuffer();
     } catch {
-      // Fall through to FileReader / Response fallback for iOS WebKit
+      // Fallback below
     }
   }
-
-  // Fallback 1: FileReader (handles detached iOS IndexedDB Blobs better)
-  try {
-    const buf = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
-      reader.readAsArrayBuffer(fileData);
-    });
-    if (buf) return buf;
-  } catch {
-    // Fall through to Response fallback
-  }
-
-  // Fallback 2: ObjectURL + fetch
-  const tempUrl = URL.createObjectURL(fileData);
-  try {
-    const res = await fetch(tempUrl);
-    return await res.arrayBuffer();
-  } finally {
-    URL.revokeObjectURL(tempUrl);
-  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+    reader.readAsArrayBuffer(fileData);
+  });
 }
 
 export default function EpubPageRenderer({
@@ -143,7 +121,7 @@ export default function EpubPageRenderer({
           height: renderHeight,
           spread: 'none',
           flow: 'paginated',
-          allowScriptedContent: true,
+          method: 'srcdoc',
         });
 
         renditionRef.current = rendition;
@@ -197,12 +175,7 @@ export default function EpubPageRenderer({
       .catch((err) => {
         if (mounted) {
           setIsLoadingEpub(false);
-          const msg = err?.message || '';
-          if (msg.toLowerCase().includes('not be found')) {
-            setEpubError('iOS Safari cleared temporary cache. Please remove this book from My Books and open it again.');
-          } else {
-            setEpubError(msg || 'Unable to open EPUB file.');
-          }
+          setEpubError(err?.message || 'Unable to open EPUB file.');
         }
       });
 
