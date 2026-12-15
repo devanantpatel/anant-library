@@ -88,7 +88,13 @@ export default defineConfig(({ mode }) => {
       localApiDevPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'],
+        includeAssets: [
+          'logo.png',
+          'favicon.svg',
+          'apple-touch-icon.png',
+          'icon-192.png',
+          'icon-512.png',
+        ],
         manifest: {
           name: 'AnantLibrary — Universal Digital Reader',
           short_name: 'AnantLibrary',
@@ -114,7 +120,7 @@ export default defineConfig(({ mode }) => {
             },
           ],
         },
-       workbox: {
+        workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,mjs}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
@@ -126,5 +132,8 @@ export default defineConfig(({ mode }) => {
         },
       }),
     ],
+    build: {
+      target: ['es2020', 'safari15'],
+    },
   };
 });

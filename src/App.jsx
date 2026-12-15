@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { getAllOfflineBooks, saveBookOffline, updateOfflineBook } from './db/offlineDb';
 import { downloadExternalBookBlob } from './services/externalBooksApi';
 import { SHELF_THEMES } from './config/shelfThemes';
@@ -18,13 +18,14 @@ import InstallAppBanner from './components/common/InstallAppBanner';
 import UserOnboardingTour from './components/common/UserOnboardingTour';
 import UnifiedShelfCabinet from './components/shelf/UnifiedShelfCabinet';
 import BookSettingsModal from './components/shelf/BookSettingsModal';
-import ReaderWorkspace from './components/reader/ReaderWorkspace';
 import { Upload, WifiOff } from 'lucide-react';
 import { useUserSession } from './hooks/useUserSession';
 import AuthPage from './pages/AuthPage';
 import UserDashboardPage from './pages/UserDashboardPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
 import LegalInfoPage from './pages/LegalInfoPage';
+
+const ReaderWorkspace = React.lazy(() => import('./components/reader/ReaderWorkspace'));
 
 export default function App() {
   const [routePath, setRoutePath] = useState(() => window.location.pathname || '/');
@@ -406,7 +407,6 @@ export default function App() {
           shelfTheme={shelfTheme}
           user={userSession.user}
           onOpenProfile={handleProfileRouteClick}
-          pwa={pwa}
         />
 
         {isOffline && (
@@ -642,14 +642,16 @@ export default function App() {
       <InstallAppBanner pwa={pwa} shelfTheme={shelfTheme} />
 
       {activeBook && (
-        <ReaderWorkspace
-          book={activeBook}
-          onClose={() => {
-            setActiveBook(null);
-            loadOfflineBooks();
-          }}
-          onBookUpdated={loadOfflineBooks}
-        />
+        <Suspense fallback={null}>
+          <ReaderWorkspace
+            book={activeBook}
+            onClose={() => {
+              setActiveBook(null);
+              loadOfflineBooks();
+            }}
+            onBookUpdated={loadOfflineBooks}
+          />
+        </Suspense>
       )}
     </div>
   );
