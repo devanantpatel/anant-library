@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UploadCloud,
   Link2,
@@ -9,6 +9,7 @@ import {
   BookOpen,
   Eye,
   X,
+  Clock,
 } from 'lucide-react';
 import {
   optimizePdfIfNeeded,
@@ -20,17 +21,9 @@ import {
 } from '../../services/multiStorageUploader';
 import { downloadExternalBookBlob } from '../../services/externalBooksApi';
 import { subscribeTransfers, formatBytes } from '../../services/transferTracker';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from '../common/CategorySelector';
 import ReaderWorkspace from '../reader/ReaderWorkspace';
-
-const GENRE_OPTIONS = [
-  'Community Releases',
-  'Computer Science & Tech',
-  'Philosophy & Self-Growth',
-  'Classic Literature',
-  'Science & Mathematics',
-  'History & Biography',
-  'Hindi & Indian Classics',
-];
 
 export default function UserPublishTab({ session, providers, onPublished }) {
   const { user, googleToken, linkUserGoogleDrive } = session;
@@ -41,7 +34,7 @@ export default function UserPublishTab({ session, providers, onPublished }) {
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
-  const [category, setCategory] = useState('Community Releases');
+  const [category, setCategory] = useState('Other');
   const [format, setFormat] = useState('pdf');
 
   const [coverFile, setCoverFile] = useState(null);
@@ -54,9 +47,17 @@ export default function UserPublishTab({ session, providers, onPublished }) {
   const [status, setStatus] = useState({ type: '', text: '' });
   const [submitting, setSubmitting] = useState(false);
   const [previewBookObj, setPreviewBookObj] = useState(null);
+  const transferStartRef = useRef(0);
 
   useEffect(() => {
-    return subscribeTransfers(setActiveTransfers);
+    return subscribeTransfers((list) => {
+      if (list.length > 0 && !transferStartRef.current) {
+        transferStartRef.current = Date.now();
+      } else if (list.length === 0) {
+        transferStartRef.current = 0;
+      }
+      setActiveTransfers(list);
+    });
   }, []);
 
   useEffect(() => {
@@ -212,6 +213,7 @@ export default function UserPublishTab({ session, providers, onPublished }) {
         }
       }
 
+      const finalCategory = normalizeCategoryLabel(category);
       setStepLabel('Submitting book to AnantLibrary...');
       const res = await fetch('/api/books-hub', {
         method: 'POST',
@@ -222,7 +224,7 @@ export default function UserPublishTab({ session, providers, onPublished }) {
           userEmail: user.email,
           title,
           author,
-          category,
+          category: finalCategory,
           format,
           file_size_bytes: uploadResult.fileSizeBytes,
           cover_url: finalCoverUrl,
@@ -236,19 +238,44 @@ export default function UserPublishTab({ session, providers, onPublished }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Submission failed');
 
-      setStatus({ type: 'success', text: data.message });
+      const createdBook = data.book || {
+        id: data.bookId || Date.now(),
+        title,
+        author: author || user.full_name,
+        category: finalCategory,
+        format,
+        cover_url: finalCoverUrl,
+        file_url: uploadResult.fileUrl,
+        storage_type: uploadResult.storageType,
+        approval_status: 'pending',
+        publisher_name: user.full_name,
+        submitted_by: user.id,
+      };
+
+      setStatus({ type: 'success', text: data.message || 'Book published!' });
       setSelectedFile(null);
       setDirectUrl('');
       setTitle('');
       setAuthor('');
       clearCover();
-      onPublished?.();
+      onPublished?.(createdBook);
     } catch (err) {
       setStatus({ type: 'error', text: err.message });
     } finally {
       setSubmitting(false);
       setStepLabel('');
     }
+  };
+
+  const getEtaLabel = (tr) => {
+    if (!tr || !tr.totalBytes || tr.loadedBytes <= 0 || !transferStartRef.current) {
+      return 'Estimating time...';
+    }
+    const elapsed = Math.max(0.5, (Date.now() - transferStartRef.current) / 1000);
+    const rate = tr.loadedBytes / elapsed;
+    if (rate <= 0) return 'Calculating...';
+    const remSec = Math.ceil(Math.max(0, tr.totalBytes - tr.loadedBytes) / rate);
+    return remSec < 60 ? `~${remSec}s left` : `~${Math.floor(remSec / 60)}m ${remSec % 60}s left`;
   };
 
   return (
@@ -303,7 +330,7 @@ export default function UserPublishTab({ session, providers, onPublished }) {
           <div className="p-3 rounded-2xl bg-amber-900/5 dark:bg-zinc-950 text-center space-y-0.5">
             <p className="font-bold text-sm truncate">{title.trim() || 'Untitled Book'}</p>
             <p className="text-xs text-zinc-500 truncate">
-              {author.trim() || user.full_name} • {category}
+              {author.trim() || user.full_name} • {normalizeCategoryLabel(category)}
             </p>
           </div>
         </div>
@@ -333,24 +360,29 @@ export default function UserPublishTab({ session, providers, onPublished }) {
                 {activeTransfers[0]?.title || stepLabel || 'Working...'}
               </span>
               <span className="font-mono text-amber-800 dark:text-amber-300">
-                {activeTransfers[0]?.speedText || 'Starting...'}
+                {activeTransfers[0]?.totalBytes > 0
+                  ? `${activeTransfers[0].percent}%`
+                  : activeTransfers[0]?.speedText || 'Starting...'}
               </span>
             </div>
             <div className="w-full h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
               <div
                 className="h-full bg-amber-600 transition-all"
-                style={{ width: `${activeTransfers[0]?.percent || 35}%` }}
+                style={{ width: `${activeTransfers[0]?.percent || 45}%` }}
               />
             </div>
-            {activeTransfers[0] && (
-              <div className="flex justify-between text-[11px] text-zinc-500 font-mono">
-                <span>
-                  {formatBytes(activeTransfers[0].loadedBytes)} /{' '}
-                  {formatBytes(activeTransfers[0].totalBytes)}
-                </span>
-                <span>{activeTransfers[0].percent}%</span>
-              </div>
-            )}
+            <div className="flex justify-between text-[11px] text-zinc-500 font-mono">
+              <span>
+                {activeTransfers[0]
+                  ? `${formatBytes(activeTransfers[0].loadedBytes)} / ${formatBytes(
+                      activeTransfers[0].totalBytes
+                    )} (${activeTransfers[0].speedText})`
+                  : stepLabel}
+              </span>
+              <span className="flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                <Clock className="w-3 h-3" /> {getEtaLabel(activeTransfers[0])}
+              </span>
+            </div>
           </div>
         )}
 
@@ -448,20 +480,14 @@ export default function UserPublishTab({ session, providers, onPublished }) {
               className="w-full px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Shelf Category</label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700"
-            >
-              {GENRE_OPTIONS.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
-          </div>
+
+          <CategorySelector
+            label="Shelf Category (or + Custom)"
+            value={category}
+            onChange={setCategory}
+            inputClassName="px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700"
+          />
+
           <div>
             <label className="block text-xs font-medium mb-1">Format</label>
             <select
@@ -520,7 +546,7 @@ export default function UserPublishTab({ session, providers, onPublished }) {
           disabled={submitting}
           className="w-full py-3 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold shadow cursor-pointer disabled:opacity-50"
         >
-          {submitting ? 'Uploading with Live Speed...' : 'Publish to AnantLibrary'}
+          {submitting ? 'Uploading & Publishing...' : 'Publish to AnantLibrary'}
         </button>
       </form>
 

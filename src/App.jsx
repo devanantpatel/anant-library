@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'reac
 import { getAllOfflineBooks, saveBookOffline, updateOfflineBook } from './db/offlineDb';
 import { downloadExternalBookBlob } from './services/externalBooksApi';
 import { SHELF_THEMES } from './config/shelfThemes';
+import { normalizeCategoryLabel } from './config/bookCategories';
 import { useExternalLibraries } from './hooks/useExternalLibraries';
 import { useAutoCloudSync } from './hooks/useAutoCloudSync';
 import { usePwaInstall } from './hooks/usePwaInstall';
@@ -18,7 +19,7 @@ import InstallAppBanner from './components/common/InstallAppBanner';
 import UserOnboardingTour from './components/common/UserOnboardingTour';
 import UnifiedShelfCabinet from './components/shelf/UnifiedShelfCabinet';
 import BookSettingsModal from './components/shelf/BookSettingsModal';
-import { Upload, WifiOff } from 'lucide-react';
+import { Upload, WifiOff, Loader2 } from 'lucide-react';
 import { useUserSession } from './hooks/useUserSession';
 import AuthPage from './pages/AuthPage';
 import UserDashboardPage from './pages/UserDashboardPage';
@@ -51,6 +52,32 @@ async function detectBookFormatFromBlob(blob, fallbackFormat = 'pdf') {
     // Fallback below
   }
   return fallbackFormat || 'pdf';
+}
+
+function normalizeDbBookForShelf(b) {
+  const isAdminUpload =
+    b.publisher_role === 'admin' || !b.submitted_by || b.storage_type === 'telegram';
+  const normalizedId = String(b.id).startsWith('db_') ? String(b.id) : `db_${b.id}`;
+
+  return {
+    id: normalizedId,
+    title: b.title,
+    author: b.author || 'Author',
+    category: normalizeCategoryLabel(b.category),
+    format: b.format || 'pdf',
+    coverUrl: b.cover_url || b.coverUrl || '',
+    epubUrl: b.file_url || b.epubUrl,
+    source: isAdminUpload
+      ? 'AnantLibrary'
+      : b.publisher_name
+        ? `Community • By ${b.publisher_name}`
+        : 'Community Uploads',
+    language: 'all',
+    genre: normalizeCategoryLabel(b.category),
+    isAdminUpload,
+    isHidden: Boolean(b.is_hidden),
+    approvalStatus: b.approval_status || 'approved',
+  };
 }
 
 export default function App() {
@@ -141,6 +168,32 @@ export default function App() {
     setOfflineBooks(stored);
   }, []);
 
+  const upsertCatalogBookDelta = useCallback((rawBook) => {
+    if (!rawBook || !rawBook.id) return false;
+    const targetId = String(rawBook.id).startsWith('db_') ? String(rawBook.id) : `db_${rawBook.id}`;
+
+    if (rawBook._deleted) {
+      setAdminBooks((prev) => prev.filter((b) => String(b.id) !== targetId));
+      setCommunityBooks((prev) => prev.filter((b) => String(b.id) !== targetId));
+      return true;
+    }
+
+    const item = normalizeDbBookForShelf(rawBook);
+    const shouldHide = item.isHidden || item.approvalStatus !== 'approved';
+
+    const updateList = (prev) => {
+      const filtered = prev.filter((b) => String(b.id) !== targetId);
+      return shouldHide ? filtered : [item, ...filtered];
+    };
+
+    if (item.isAdminUpload) {
+      setAdminBooks(updateList);
+    } else {
+      setCommunityBooks(updateList);
+    }
+    return true;
+  }, []);
+
   const loadMergedCatalog = useCallback(async (showLoader = false) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setIsCatalogLoading(false);
@@ -155,7 +208,12 @@ export default function App() {
       ]);
 
       const tgBooks =
-        tgRes.status === 'fulfilled' && Array.isArray(tgRes.value.books) ? tgRes.value.books : [];
+        tgRes.status === 'fulfilled' && Array.isArray(tgRes.value.books)
+          ? tgRes.value.books.map((tb) => ({
+              ...tb,
+              category: normalizeCategoryLabel(tb.category),
+            }))
+          : [];
 
       const dbBooksRaw =
         dbRes.status === 'fulfilled' && Array.isArray(dbRes.value.books) ? dbRes.value.books : [];
@@ -172,27 +230,8 @@ export default function App() {
       const userDbList = [];
 
       for (const b of dbBooksRaw) {
-        const isAdminUpload =
-          b.publisher_role === 'admin' || !b.submitted_by || b.storage_type === 'telegram';
-
-        const normalized = {
-          id: `db_${b.id}`,
-          title: b.title,
-          author: b.author || 'Author',
-          category: b.category || 'Community Releases',
-          format: b.format || 'pdf',
-          coverUrl: b.cover_url || '',
-          epubUrl: b.file_url,
-          source: isAdminUpload
-            ? 'AnantLibrary'
-            : b.publisher_name
-              ? `Community • By ${b.publisher_name}`
-              : 'Community Uploads',
-          language: 'all',
-          genre: b.category || 'Community Releases',
-        };
-
-        if (isAdminUpload) {
+        const normalized = normalizeDbBookForShelf(b);
+        if (normalized.isAdminUpload) {
           adminDbList.push(normalized);
         } else {
           userDbList.push(normalized);
@@ -214,7 +253,7 @@ export default function App() {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         loadMergedCatalog(false);
       }
-    }, 15000);
+    }, 20000);
 
     const onFocus = () => {
       if (navigator.onLine) loadMergedCatalog(false);
@@ -224,7 +263,13 @@ export default function App() {
     let bc = null;
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel('anant_library_live_sync');
-      bc.onmessage = () => loadMergedCatalog(false);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.book) {
+          upsertCatalogBookDelta(ev.data.book);
+        } else {
+          loadMergedCatalog(false);
+        }
+      };
     }
 
     return () => {
@@ -232,7 +277,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       if (bc) bc.close();
     };
-  }, [loadOfflineBooks, loadMergedCatalog]);
+  }, [loadOfflineBooks, loadMergedCatalog, upsertCatalogBookDelta]);
 
   const syncTriggerKey = offlineBooks
     .map((b) => `${b.id}-${b.isFavorite}-${b.progress || b.currentPage || 0}`)
@@ -293,7 +338,9 @@ export default function App() {
       lastOpenedAt: openedBook.lastOpenedAt,
       currentPage: openedBook.currentPage,
     });
-    await loadOfflineBooks();
+    setOfflineBooks((prev) =>
+      prev.map((item) => (item.id === book.id ? { ...item, ...openedBook } : item))
+    );
   };
 
   const handleOpenExternalBook = async (catalogItem) => {
@@ -316,7 +363,7 @@ export default function App() {
     }
 
     try {
-      showToast(`Downloading "${catalogItem.title}"... Please wait`);
+      showToast(`Downloading "${catalogItem.title}"... You can keep browsing!`);
       const blob = await downloadExternalBookBlob(catalogItem.epubUrl, catalogItem.title);
       const detectedFormat = await detectBookFormatFromBlob(blob, catalogItem.format);
 
@@ -328,9 +375,10 @@ export default function App() {
         type: detectedFormat === 'pdf' ? 'application/pdf' : 'application/epub+zip',
       });
 
-      const newId = await saveBookOffline({
+      const newBookRecord = {
         title: catalogItem.title,
         author: catalogItem.author,
+        category: normalizeCategoryLabel(catalogItem.category),
         format: detectedFormat,
         fileBlob: typedBlob,
         coverUrl: catalogItem.coverUrl,
@@ -338,11 +386,12 @@ export default function App() {
         originSection: activeSection,
         lastOpenedAt: Date.now(),
         currentPage: 1,
-      });
-      const updated = await getAllOfflineBooks();
-      setOfflineBooks(updated);
-      const savedBook = updated.find((b) => b.id === newId) || updated[0];
-      if (savedBook) setActiveBook(savedBook);
+      };
+
+      const newId = await saveBookOffline(newBookRecord);
+      const savedBook = { id: newId, ...newBookRecord };
+      setOfflineBooks((prev) => [savedBook, ...prev]);
+      setActiveBook(savedBook);
     } catch (err) {
       showToast(err.message || 'Unable to load book right now.');
     }
@@ -363,7 +412,11 @@ export default function App() {
         <UserDashboardPage
           session={userSession}
           onNavigate={navigate}
-          onCatalogUpdated={() => loadMergedCatalog(false)}
+          onCatalogUpdated={(bookDelta) => {
+            if (!upsertCatalogBookDelta(bookDelta)) {
+              loadMergedCatalog(false);
+            }
+          }}
         />
         <TransferProgressBar />
       </>
@@ -376,7 +429,11 @@ export default function App() {
         <AdminDashboardPage
           session={userSession}
           onNavigate={navigate}
-          onCatalogUpdated={() => loadMergedCatalog(false)}
+          onCatalogUpdated={(bookDelta) => {
+            if (!upsertCatalogBookDelta(bookDelta)) {
+              loadMergedCatalog(false);
+            }
+          }}
         />
         <TransferProgressBar />
       </>
@@ -432,6 +489,17 @@ export default function App() {
           </div>
         )}
 
+        {cloudSync.syncState === 'syncing' && (
+          <div className="px-3 py-1 bg-amber-500/15 border-b border-amber-500/25 text-[11px] font-semibold flex items-center justify-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700" />
+            <span>
+              {cloudSync.syncProgress?.stage || 'Syncing Drive...'} (
+              {cloudSync.syncProgress?.percent || 25}% •{' '}
+              {cloudSync.syncProgress?.etaText || '~5s left'})
+            </span>
+          </div>
+        )}
+
         <FilterBar
           isOpen={isFilterOpen}
           onToggle={() => setIsFilterOpen(!isFilterOpen)}
@@ -449,7 +517,7 @@ export default function App() {
       </div>
 
       {statusBanner && (
-        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-zinc-900/90 text-zinc-100 text-xs font-medium shadow-lg pointer-events-none">
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-zinc-900/90 text-zinc-100 text-xs font-medium shadow-lg pointer-events-none">
           {statusBanner}
         </div>
       )}
@@ -467,6 +535,7 @@ export default function App() {
         onOpenCloudSync={() => setIsCloudSyncOpen(true)}
         driveProfile={cloudSync.driveProfile}
         syncState={cloudSync.syncState}
+        syncProgress={cloudSync.syncProgress}
         lastSyncedAt={cloudSync.lastSyncedAt}
         shelfTheme={shelfTheme}
         user={userSession.user}
@@ -521,32 +590,41 @@ export default function App() {
             />
           ))}
 
-        {activeSection === 'myupload' && (
-          <UnifiedShelfCabinet
-            sections={myUploadSections}
-            onOpenBook={handleOpenOfflineBook}
-            onOpenBookSettings={(book) => setSettingsBook(book)}
-            shelfTheme={shelfTheme}
-            topBannerAction={
-              <>
-                <span className="text-xs font-semibold opacity-80">
-                  Saved in My Books: {offlineBooks.length}
-                </span>
-                <button
-                  onClick={() => setIsUploadModalOpen(true)}
-                  style={{
-                    backgroundColor: shelfTheme.accentBg,
-                    color: shelfTheme.accentText,
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold shadow hover:opacity-90 transition cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>+ Add PDF / EPUB</span>
-                </button>
-              </>
-            }
-          />
-        )}
+        {activeSection === 'myupload' &&
+          (cloudSync.syncState === 'syncing' && offlineBooks.length === 0 ? (
+            <ShelfLoadingState
+              title="Syncing Your Saved Books..."
+              subtitle={`${cloudSync.syncProgress?.stage || 'Restoring from Drive'} (${
+                cloudSync.syncProgress?.percent || 40
+              }% • ${cloudSync.syncProgress?.etaText || '~4s left'})`}
+              shelfTheme={shelfTheme}
+            />
+          ) : (
+            <UnifiedShelfCabinet
+              sections={myUploadSections}
+              onOpenBook={handleOpenOfflineBook}
+              onOpenBookSettings={(book) => setSettingsBook(book)}
+              shelfTheme={shelfTheme}
+              topBannerAction={
+                <>
+                  <span className="text-xs font-semibold opacity-80">
+                    Saved in My Books: {offlineBooks.length}
+                  </span>
+                  <button
+                    onClick={() => setIsUploadModalOpen(true)}
+                    style={{
+                      backgroundColor: shelfTheme.accentBg,
+                      color: shelfTheme.accentText,
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold shadow hover:opacity-90 transition cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>+ Add PDF / EPUB</span>
+                  </button>
+                </>
+              }
+            />
+          ))}
 
         {activeSection === 'otherlibraries' &&
           (externalLibs.isLoadingExternal ? (
@@ -619,6 +697,7 @@ export default function App() {
         isOpen={isCloudSyncOpen}
         onClose={() => setIsCloudSyncOpen(false)}
         syncState={cloudSync.syncState}
+        syncProgress={cloudSync.syncProgress}
         lastSyncedAt={cloudSync.lastSyncedAt}
         onConnectAndSync={cloudSync.connectAndSyncNow}
         onSyncNowManual={cloudSync.syncNowManual}
@@ -629,8 +708,12 @@ export default function App() {
       <UploadBookModal
         isOpen={isUploadModalOpen}
         onClose={() => setIsUploadModalOpen(false)}
-        onBookAdded={() => {
-          loadOfflineBooks();
+        onBookAdded={(createdBook) => {
+          if (createdBook) {
+            setOfflineBooks((prev) => [createdBook, ...prev]);
+          } else {
+            loadOfflineBooks();
+          }
           setActiveSection('myupload');
         }}
       />
@@ -638,13 +721,22 @@ export default function App() {
       <BookSettingsModal
         book={settingsBook}
         onClose={() => setSettingsBook(null)}
-        onUpdated={loadOfflineBooks}
+        onUpdated={(updatedBook, deletedId) => {
+          if (deletedId) {
+            setOfflineBooks((prev) => prev.filter((b) => b.id !== deletedId));
+          } else if (updatedBook) {
+            setOfflineBooks((prev) =>
+              prev.map((b) => (b.id === updatedBook.id ? { ...b, ...updatedBook } : b))
+            );
+          } else {
+            loadOfflineBooks();
+          }
+        }}
         shelfTheme={shelfTheme}
       />
 
       <TransferProgressBar />
 
-      {/* Main Shelf Game Tour */}
       <UserOnboardingTour
         forceOpen={forceTourOpen}
         onCloseForce={() => setForceTourOpen(false)}
@@ -654,7 +746,6 @@ export default function App() {
         shelfTheme={shelfTheme}
       />
 
-      {/* PWA Web App Install Banner */}
       <InstallAppBanner pwa={pwa} shelfTheme={shelfTheme} />
 
       {activeBook && (

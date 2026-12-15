@@ -25,7 +25,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   const [users, setUsers] = useState([]);
   const [editingBook, setEditingBook] = useState(null);
 
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
 
   const loadedFlagsRef = useRef({ books: false, storages: false, users: false });
@@ -33,7 +33,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
   const notify = (type, text) => {
     setBanner({ type, text });
-    setTimeout(() => setBanner({ type: '', text: '' }), 4000);
+    setTimeout(() => setBanner({ type, text: '' }), 4000);
   };
 
   useEffect(() => {
@@ -44,7 +44,6 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       .catch(() => {});
   }, []);
 
-  // Fast, tab-scoped sync (only fetches what the active tab needs, avoiding redundant heavy calls)
   const syncScopedData = useCallback(
     async ({ silent = false, forceAll = false } = {}) => {
       if (!isUnlocked || inFlightRef.current) return;
@@ -110,13 +109,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
         if (!silent) notify('error', err.message);
       } finally {
         inFlightRef.current = false;
-        if (!silent) setIsSyncing(false);
+        setIsSyncing(false);
       }
     },
     [isUnlocked, activeTab]
   );
 
-  // Sync on unlock / tab switch + gentle 25s background poll + instant BroadcastChannel listener
   useEffect(() => {
     if (!isUnlocked) return;
     syncScopedData({ silent: loadedFlagsRef.current.books });
@@ -130,7 +128,19 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     let bc = null;
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel('anant_library_live_sync');
-      bc.onmessage = () => syncScopedData({ silent: true, forceAll: true });
+      bc.onmessage = (ev) => {
+        if (ev?.data?.book) {
+          const incoming = ev.data.book;
+          setBooks((prev) => {
+            const exists = prev.some((b) => String(b.id) === String(incoming.id));
+            return exists
+              ? prev.map((b) => (String(b.id) === String(incoming.id) ? { ...b, ...incoming } : b))
+              : [incoming, ...prev];
+          });
+        } else {
+          syncScopedData({ silent: true, forceAll: true });
+        }
+      };
     }
 
     return () => {
@@ -139,13 +149,13 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     };
   }, [isUnlocked, syncScopedData]);
 
-  const broadcastCatalogChange = () => {
+  const broadcastCatalogChange = (bookDelta = null) => {
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel('anant_library_live_sync');
-      bc.postMessage({ type: 'CATALOG_UPDATED', ts: Date.now() });
+      bc.postMessage({ type: 'CATALOG_UPDATED', ts: Date.now(), book: bookDelta });
       bc.close();
     }
-    onCatalogUpdated?.();
+    onCatalogUpdated?.(bookDelta);
   };
 
   const handleAdminLogout = async () => {
@@ -193,21 +203,27 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
   const handleUpdateBook = async (payload, msg) => {
     try {
+      const mergedBook = { ...editingBook, ...payload };
       const res = await fetch('/api/admin-operations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'update-book',
-          ...editingBook,
-          ...payload,
+          ...mergedBook,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Update failed');
+
+      const updatedRecord = data.book || mergedBook;
+      setBooks((prev) =>
+        prev.map((b) =>
+          String(b.id) === String(updatedRecord.id || payload.bookId) ? { ...b, ...updatedRecord } : b
+        )
+      );
       notify('success', msg);
       setEditingBook(null);
-      await syncScopedData({ silent: false, forceAll: false });
-      broadcastCatalogChange();
+      broadcastCatalogChange(updatedRecord);
     } catch (err) {
       notify('error', err.message);
     }
@@ -227,7 +243,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     }
     notify('success', 'Book permanently deleted.');
     setBooks((prev) => prev.filter((b) => b.id !== bookId));
-    broadcastCatalogChange();
+    broadcastCatalogChange({ id: bookId, _deleted: true });
   };
 
   const handleAddStorage = async ({ name, provider_type, config }) => {
@@ -281,7 +297,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     });
     if (res.ok) {
       notify('success', msg);
-      await syncScopedData({ silent: false });
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, ...updates } : u)));
     }
   };
 
@@ -389,6 +405,11 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
         b.storage_type?.toLowerCase().includes(q)
     );
   }, [books, q]);
+
+  const existingCategories = useMemo(
+    () => Array.from(new Set(books.map((b) => b.category).filter(Boolean))),
+    [books]
+  );
 
   const pendingBooks = useMemo(
     () => filteredBooks.filter((b) => b.approval_status === 'pending'),
@@ -518,7 +539,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
                           : 'System Backup & Restore'}
             </h2>
             <p className="text-xs text-zinc-400">
-              Fast tab-scoped sync • Instant updates on actions
+              Fast tab-scoped sync • Instant single-book updates
             </p>
           </div>
 
@@ -560,9 +581,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
             <AdminUploadTab
               session={session}
               storages={storages}
-              onUploaded={async () => {
-                await syncScopedData({ silent: false });
-                broadcastCatalogChange();
+              existingCategories={existingCategories}
+              onUploaded={(createdBook) => {
+                if (createdBook) {
+                  setBooks((prev) => [createdBook, ...prev]);
+                }
+                broadcastCatalogChange(createdBook);
               }}
             />
           )}
@@ -578,6 +602,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
           {activeTab === 'books' && (
             <AdminBooksTab
               books={filteredBooks}
+              isSyncing={isSyncing}
               onEdit={setEditingBook}
               onUpdateBook={handleUpdateBook}
               onDeleteBook={handleDeleteBook}
@@ -614,6 +639,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       <AdminBookEditorModal
         book={editingBook}
         session={session}
+        existingCategories={existingCategories}
         onClose={() => setEditingBook(null)}
         onSave={handleUpdateBook}
       />

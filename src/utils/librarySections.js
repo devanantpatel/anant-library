@@ -1,3 +1,5 @@
+import { normalizeCategoryLabel } from '../config/bookCategories';
+
 function matchesSearchAndFilters(
   book,
   { searchQuery, authorFilter, selectedLanguage, selectedGenre, selectedCategory }
@@ -27,13 +29,19 @@ function matchesSearchAndFilters(
   }
 
   if (selectedCategory && selectedCategory !== 'all') {
-    if ((book.category || '').toLowerCase() !== selectedCategory.toLowerCase()) return false;
+    const bookCat = normalizeCategoryLabel(book.category).toLowerCase();
+    if (bookCat !== selectedCategory.toLowerCase()) return false;
   }
 
   return true;
 }
 
-function groupBooksByCategory(books, emptyTitle, emptySubtitle) {
+function groupBooksByCategory(
+  books,
+  emptyTitle,
+  emptySubtitle,
+  { includeAllBooksTopRow = false, allBooksTitle = 'All Books', allBooksSubtitle = '' } = {}
+) {
   if (!books || books.length === 0) {
     return [
       {
@@ -45,18 +53,40 @@ function groupBooksByCategory(books, emptyTitle, emptySubtitle) {
     ];
   }
 
+  const sections = [];
+
+  if (includeAllBooksTopRow) {
+    sections.push({
+      id: 'shelf_all_books_top',
+      title: allBooksTitle,
+      subtitle: allBooksSubtitle || `Complete collection (${books.length} books)`,
+      books,
+    });
+  }
+
   const map = new Map();
   for (const b of books) {
-    const cat = (b.category || 'General Collection').trim();
+    const cat = normalizeCategoryLabel(b.category);
     if (!map.has(cat)) map.set(cat, []);
     map.get(cat).push(b);
   }
 
-  return Array.from(map.entries()).map(([cat, items]) => ({
-    id: `shelf_${cat.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-    title: cat,
-    books: items,
-  }));
+  // Keep 'Other' at the bottom of category rows
+  const entries = Array.from(map.entries()).sort(([a], [b]) => {
+    if (a.toLowerCase() === 'other') return 1;
+    if (b.toLowerCase() === 'other') return -1;
+    return a.localeCompare(b);
+  });
+
+  for (const [cat, items] of entries) {
+    sections.push({
+      id: `shelf_${cat.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      title: cat,
+      books: items,
+    });
+  }
+
+  return sections;
 }
 
 function classifyOfflineBookOrigin(book) {
@@ -123,12 +153,17 @@ export function buildLibraryViewData({
     selectedCategory,
   };
 
-  // 1. AnantLibrary (Admin-uploaded & Telegram Admin books)
+  // 1. AnantLibrary (All Books at top + All Category Shelves below)
   const filteredAdminBooks = telegramBooks.filter((b) => matchesSearchAndFilters(b, filterOpts));
   const anantSections = groupBooksByCategory(
     filteredAdminBooks,
     'AnantLibrary Official Collection',
-    'No admin-uploaded books found yet.'
+    'No admin-uploaded books found yet.',
+    {
+      includeAllBooksTopRow: true,
+      allBooksTitle: 'All Books',
+      allBooksSubtitle: 'Browse all curated books across every category',
+    }
   );
 
   // 2. Community Uploads (Reader-submitted & Admin-approved books)
@@ -138,7 +173,12 @@ export function buildLibraryViewData({
   const communitySections = groupBooksByCategory(
     filteredCommunityBooks,
     'Community Uploads',
-    'No community-uploaded books published yet. Upload yours from your Dashboard!'
+    'No community-uploaded books published yet. Upload yours from your Dashboard!',
+    {
+      includeAllBooksTopRow: filteredCommunityBooks.length > 0,
+      allBooksTitle: 'All Community Books',
+      allBooksSubtitle: 'All reader-published books',
+    }
   );
 
   // 3. My Books (Full Categorized Offline Shelves)
@@ -240,7 +280,7 @@ export function buildLibraryViewData({
   else if (activeSection === 'myupload') sourceForCategories = filteredOffline;
 
   const availableCategories = Array.from(
-    new Set(sourceForCategories.map((b) => b.category).filter(Boolean))
+    new Set(sourceForCategories.map((b) => normalizeCategoryLabel(b.category)).filter(Boolean))
   );
 
   return {

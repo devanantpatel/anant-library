@@ -13,12 +13,20 @@ import {
 } from '../../services/multiStorageUploader';
 import { downloadExternalBookBlob } from '../../services/externalBooksApi';
 import { subscribeTransfers, formatBytes } from '../../services/transferTracker';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from '../common/CategorySelector';
 import ReaderWorkspace from '../reader/ReaderWorkspace';
 
-export default function AdminBookEditorModal({ book, session, onClose, onSave }) {
+export default function AdminBookEditorModal({
+  book,
+  session,
+  existingCategories = [],
+  onClose,
+  onSave,
+}) {
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
-  const [category, setCategory] = useState('');
+  const [category, setCategory] = useState('Other');
   const [coverUrl, setCoverUrl] = useState('');
   const [fileUrl, setFileUrl] = useState('');
   const [adminNotes, setAdminNotes] = useState('');
@@ -39,7 +47,7 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
     if (!book) return;
     setTitle(book.title || '');
     setAuthor(book.author || '');
-    setCategory(book.category || 'Community Releases');
+    setCategory(normalizeCategoryLabel(book.category));
     setCoverUrl(book.cover_url || '');
     setFileUrl(book.file_url || '');
     setAdminNotes(book.admin_notes || '');
@@ -90,7 +98,7 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
       bookId: book.id,
       title,
       author,
-      category,
+      category: normalizeCategoryLabel(category),
       cover_url: finalCover,
       file_url: fileUrl,
       admin_notes: adminNotes,
@@ -112,7 +120,7 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
     setLoadingPreview(true);
     try {
       const blob = await downloadExternalBookBlob(targetUrl, title || book.title);
-      const head = await blob.slice(0, 32).text();
+      const head = await blob.slice(0, 64).text();
       const trimmed = head.trimStart();
       if (
         trimmed.toLowerCase().startsWith('<!doctype') ||
@@ -121,7 +129,7 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
         throw new Error('File URL returned an HTML webpage instead of a valid PDF/EPUB.');
       }
 
-      const detectedFormat = trimmed.startsWith('%PDF')
+      const detectedFormat = head.includes('%PDF-')
         ? 'pdf'
         : trimmed.startsWith('PK')
           ? 'epub'
@@ -160,7 +168,7 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
             <div>
               <h3 className="font-bold text-base text-amber-400">Edit Book &amp; Live Preview</h3>
               <p className="text-xs text-zinc-400">
-                Modify metadata, upload new cover, or click the book card to read its content
+                Modify metadata, pick/type custom category, upload new cover, or preview content
               </p>
             </div>
             <button
@@ -177,7 +185,6 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
             </div>
           )}
 
-          {/* Live Transfer Speed Bar (Cover Upload or Preview Download) */}
           {(uploadingCover || loadingPreview || activeTransfers.length > 0) && (
             <div className="p-3 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-1.5">
               <div className="flex justify-between text-xs">
@@ -208,7 +215,6 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
-            {/* Left: Live Bookshelf Preview Card */}
             <div className="md:col-span-4 flex flex-col items-center p-4 rounded-2xl bg-gradient-to-b from-amber-950/30 to-zinc-950 border border-amber-500/20">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 mb-2 flex items-center gap-1">
                 <Eye className="w-3 h-3" /> Live Preview (Click to Read)
@@ -244,10 +250,11 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
 
               <div className="w-44 h-2.5 rounded-full bg-gradient-to-b from-amber-700 to-amber-950 -mt-0.5 shadow" />
               <p className="text-xs font-bold text-center mt-2.5 line-clamp-1">{title}</p>
-              <p className="text-[11px] text-zinc-400 text-center line-clamp-1">{author}</p>
+              <p className="text-[11px] text-zinc-400 text-center line-clamp-1">
+                {author} • {normalizeCategoryLabel(category)}
+              </p>
             </div>
 
-            {/* Right: Editable Metadata & Cover Upload Form */}
             <div className="md:col-span-8 space-y-3">
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1">Book Title</label>
@@ -269,15 +276,14 @@ export default function AdminBookEditorModal({ book, session, onClose, onSave })
                     className="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-300 mb-1">Category</label>
-                  <input
-                    type="text"
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm"
-                  />
-                </div>
+
+                <CategorySelector
+                  label="Category (or + Custom)"
+                  value={category}
+                  onChange={setCategory}
+                  extraCategories={existingCategories}
+                  inputClassName="px-3.5 py-2 rounded-xl bg-zinc-950 border-zinc-700 text-sm text-zinc-100"
+                />
               </div>
 
               <div>

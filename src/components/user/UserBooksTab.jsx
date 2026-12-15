@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   BookOpen,
   Edit3,
@@ -9,12 +9,19 @@ import {
   Clock,
   XCircle,
   Plus,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
 } from 'lucide-react';
 import { downloadExternalBookBlob } from '../../services/externalBooksApi';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
 import ReaderWorkspace from '../reader/ReaderWorkspace';
+
+const USER_BOOKS_PER_PAGE = 10;
 
 export default function UserBooksTab({
   books,
+  isSyncing = false,
   onEditBook,
   onToggleHide,
   onDeleteBook,
@@ -23,6 +30,11 @@ export default function UserBooksTab({
   const [readingBook, setReadingBook] = useState(null);
   const [loadingBookId, setLoadingBookId] = useState(null);
   const [readError, setReadError] = useState('');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [books.length]);
 
   const handleReadBook = async (b) => {
     if (!b.file_url || loadingBookId) return;
@@ -30,7 +42,7 @@ export default function UserBooksTab({
     setLoadingBookId(b.id);
     try {
       const blob = await downloadExternalBookBlob(b.file_url, b.title);
-      const head = await blob.slice(0, 32).text();
+      const head = await blob.slice(0, 64).text();
       const trimmed = head.trimStart();
       if (
         trimmed.toLowerCase().startsWith('<!doctype') ||
@@ -39,7 +51,7 @@ export default function UserBooksTab({
         throw new Error('Book file returned an HTML page instead of a valid PDF/EPUB.');
       }
 
-      const detectedFormat = trimmed.startsWith('%PDF')
+      const detectedFormat = head.includes('%PDF-')
         ? 'pdf'
         : trimmed.startsWith('PK')
           ? 'epub'
@@ -65,6 +77,17 @@ export default function UserBooksTab({
   };
 
   if (books.length === 0) {
+    if (isSyncing) {
+      return (
+        <div className="p-10 rounded-3xl bg-white dark:bg-zinc-900 border border-amber-900/15 dark:border-zinc-800 text-center space-y-2.5 flex flex-col items-center justify-center">
+          <Loader2 className="w-7 h-7 animate-spin text-amber-700" />
+          <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+            Syncing your uploaded books...
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div className="p-10 rounded-3xl bg-white dark:bg-zinc-900 border border-amber-900/15 dark:border-zinc-800 text-center space-y-3">
         <BookOpen className="w-10 h-10 text-amber-700 mx-auto opacity-80" />
@@ -82,6 +105,11 @@ export default function UserBooksTab({
     );
   }
 
+  const totalPages = Math.max(1, Math.ceil(books.length / USER_BOOKS_PER_PAGE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * USER_BOOKS_PER_PAGE;
+  const paginatedBooks = books.slice(startIdx, startIdx + USER_BOOKS_PER_PAGE);
+
   return (
     <>
       {readError && (
@@ -90,8 +118,21 @@ export default function UserBooksTab({
         </div>
       )}
 
+      <div className="flex items-center justify-between text-xs text-zinc-500 px-1">
+        <span>
+          Showing <strong>{startIdx + 1}</strong>–
+          <strong>{Math.min(startIdx + USER_BOOKS_PER_PAGE, books.length)}</strong> of{' '}
+          <strong>{books.length}</strong> books
+        </span>
+        {isSyncing && (
+          <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-medium">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Syncing...
+          </span>
+        )}
+      </div>
+
       <div className="space-y-3">
-        {books.map((b) => (
+        {paginatedBooks.map((b) => (
           <div
             key={b.id}
             className={`p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-amber-900/15 dark:border-zinc-800 flex flex-col md:flex-row md:items-center justify-between gap-3.5 shadow-xs ${
@@ -131,7 +172,7 @@ export default function UserBooksTab({
                   )}
                 </div>
                 <p className="text-xs text-zinc-500 truncate mt-0.5">
-                  By {b.author} • {b.category}
+                  By {b.author} • {normalizeCategoryLabel(b.category)}
                 </p>
                 {b.admin_notes && (
                   <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
@@ -206,6 +247,32 @@ export default function UserBooksTab({
           </div>
         ))}
       </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between pt-2 px-1">
+          <button
+            type="button"
+            disabled={safePage <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" /> Previous
+          </button>
+
+          <span className="text-xs font-semibold text-zinc-500">
+            Page <strong>{safePage}</strong> of <strong>{totalPages}</strong>
+          </span>
+
+          <button
+            type="button"
+            disabled={safePage >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+          >
+            Next <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {readingBook && (
         <ReaderWorkspace book={readingBook} onClose={() => setReadingBook(null)} />

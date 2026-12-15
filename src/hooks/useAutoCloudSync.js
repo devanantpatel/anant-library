@@ -16,6 +16,11 @@ export function useAutoCloudSync({ syncTriggerKey, onRestored }) {
   const [syncState, setSyncState] = useState(() =>
     isDriveLinked() ? 'syncing' : 'unlinked'
   );
+  const [syncProgress, setSyncProgress] = useState({
+    percent: 0,
+    etaText: '',
+    stage: '',
+  });
   const [lastSyncedAt, setLastSyncedAt] = useState(
     () => localStorage.getItem('anant_last_cloud_sync') || null
   );
@@ -24,26 +29,63 @@ export function useAutoCloudSync({ syncTriggerKey, onRestored }) {
   const isInitialPullDone = useRef(false);
   const debounceTimer = useRef(null);
 
+  const runWithProgressSteps = async (stages, workFn) => {
+    const startTs = Date.now();
+    setSyncProgress({ percent: 15, etaText: '~6s left', stage: stages[0] || 'Connecting...' });
+
+    const stepTimer = setInterval(() => {
+      setSyncProgress((prev) => {
+        if (prev.percent >= 88) return prev;
+        const nextPct = Math.min(88, prev.percent + 14);
+        const elapsed = (Date.now() - startTs) / 1000;
+        const estTotal = elapsed / (nextPct / 100);
+        const rem = Math.max(1, Math.ceil(estTotal - elapsed));
+        const stageIdx = nextPct < 45 ? 0 : nextPct < 75 ? 1 : 2;
+        return {
+          percent: nextPct,
+          etaText: `~${rem}s left`,
+          stage: stages[stageIdx] || stages[stages.length - 1],
+        };
+      });
+    }, 600);
+
+    try {
+      const result = await workFn();
+      clearInterval(stepTimer);
+      setSyncProgress({ percent: 100, etaText: 'Done', stage: 'Synced' });
+      return result;
+    } catch (err) {
+      clearInterval(stepTimer);
+      setSyncProgress({ percent: 0, etaText: '', stage: '' });
+      throw err;
+    }
+  };
+
   const pullFromCloud = useCallback(
     async (silent = true) => {
       if (!isDriveLinked()) return;
       try {
         setSyncState('syncing');
-        const cloudRes = await restoreFromGoogleDrive({ silent });
-        setDriveProfile(getSavedDriveProfile());
+        await runWithProgressSteps(
+          ['Checking Google Drive...', 'Downloading library state...', 'Merging books & notes...'],
+          async () => {
+            const cloudRes = await restoreFromGoogleDrive({ silent });
+            setDriveProfile(getSavedDriveProfile());
 
-        if (cloudRes?.data?.exportedAt) {
-          const localLast = localStorage.getItem('anant_last_cloud_sync');
-          const cloudTime = new Date(cloudRes.data.exportedAt).getTime();
-          const localTime = localLast ? new Date(localLast).getTime() : 0;
+            if (cloudRes?.data?.exportedAt) {
+              const localLast = localStorage.getItem('anant_last_cloud_sync');
+              const cloudTime = new Date(cloudRes.data.exportedAt).getTime();
+              const localTime = localLast ? new Date(localLast).getTime() : 0;
 
-          if (cloudTime > localTime) {
-            await importAnantLibrarySnapshot(cloudRes.data);
-            localStorage.setItem('anant_last_cloud_sync', cloudRes.data.exportedAt);
-            setLastSyncedAt(cloudRes.data.exportedAt);
-            await onRestored?.();
+              if (cloudTime > localTime) {
+                await importAnantLibrarySnapshot(cloudRes.data);
+                localStorage.setItem('anant_last_cloud_sync', cloudRes.data.exportedAt);
+                setLastSyncedAt(cloudRes.data.exportedAt);
+                await onRestored?.();
+              }
+            }
           }
-        }
+        );
         setSyncState('synced');
       } catch {
         setSyncState('needs_reconnect');
@@ -56,10 +98,15 @@ export function useAutoCloudSync({ syncTriggerKey, onRestored }) {
     if (!isDriveLinked()) return;
     try {
       setSyncState('syncing');
-      const snapshot = await exportAnantLibrarySnapshot();
-      const res = await backupToGoogleDrive(snapshot, { silent });
-      setDriveProfile(getSavedDriveProfile());
-      setLastSyncedAt(res.syncedAt);
+      await runWithProgressSteps(
+        ['Preparing library snapshot...', 'Uploading to Google Drive...', 'Finalizing sync...'],
+        async () => {
+          const snapshot = await exportAnantLibrarySnapshot();
+          const res = await backupToGoogleDrive(snapshot, { silent });
+          setDriveProfile(getSavedDriveProfile());
+          setLastSyncedAt(res.syncedAt);
+        }
+      );
       setSyncState('synced');
     } catch {
       setSyncState('needs_reconnect');
@@ -96,25 +143,30 @@ export function useAutoCloudSync({ syncTriggerKey, onRestored }) {
 
   const connectAndSyncNow = async () => {
     setSyncState('syncing');
-    await connectGoogleDrive({ silent: false });
-    setDriveProfile(getSavedDriveProfile());
-    isInitialPullDone.current = true;
+    await runWithProgressSteps(
+      ['Authorizing Google Drive...', 'Syncing your bookshelf...', 'Updating local library...'],
+      async () => {
+        await connectGoogleDrive({ silent: false });
+        setDriveProfile(getSavedDriveProfile());
+        isInitialPullDone.current = true;
 
-    const cloudRes = await restoreFromGoogleDrive({ silent: true });
-    const localLast = localStorage.getItem('anant_last_cloud_sync');
-    const localTime = localLast ? new Date(localLast).getTime() : 0;
-    const cloudTime = cloudRes?.data?.exportedAt
-      ? new Date(cloudRes.data.exportedAt).getTime()
-      : 0;
+        const cloudRes = await restoreFromGoogleDrive({ silent: true });
+        const localLast = localStorage.getItem('anant_last_cloud_sync');
+        const localTime = localLast ? new Date(localLast).getTime() : 0;
+        const cloudTime = cloudRes?.data?.exportedAt
+          ? new Date(cloudRes.data.exportedAt).getTime()
+          : 0;
 
-    if (cloudTime > localTime) {
-      await importAnantLibrarySnapshot(cloudRes.data);
-      localStorage.setItem('anant_last_cloud_sync', cloudRes.data.exportedAt);
-      setLastSyncedAt(cloudRes.data.exportedAt);
-      await onRestored?.();
-    } else {
-      await pushToCloud(true);
-    }
+        if (cloudTime > localTime) {
+          await importAnantLibrarySnapshot(cloudRes.data);
+          localStorage.setItem('anant_last_cloud_sync', cloudRes.data.exportedAt);
+          setLastSyncedAt(cloudRes.data.exportedAt);
+          await onRestored?.();
+        } else {
+          await pushToCloud(true);
+        }
+      }
+    );
     setSyncState('synced');
   };
 
@@ -122,11 +174,13 @@ export function useAutoCloudSync({ syncTriggerKey, onRestored }) {
     disconnectGoogleDrive();
     setDriveProfile(null);
     setSyncState('unlinked');
+    setSyncProgress({ percent: 0, etaText: '', stage: '' });
     setLastSyncedAt(null);
   };
 
   return {
     syncState,
+    syncProgress,
     lastSyncedAt,
     driveProfile,
     connectAndSyncNow,

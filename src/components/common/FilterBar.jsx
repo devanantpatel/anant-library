@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { SlidersHorizontal, RotateCcw, User, Globe2, Tag, Layers } from 'lucide-react';
+import { DEFAULT_BOOK_CATEGORIES } from '../../config/bookCategories';
 
 const LANGUAGES = [
   { id: 'all', label: 'All Languages' },
@@ -16,8 +17,9 @@ const GENRES = [
   { id: 'Philosophy', label: 'Philosophy' },
   { id: 'History', label: 'History' },
   { id: 'Science', label: 'Science' },
-  { id: 'Mystery', label: 'Mystery & Adventure' },
-  { id: 'Poetry', label: 'Poetry' },
+  { id: 'Literature', label: 'Literature & Novels' },
+  { id: 'Self-Help', label: 'Self-Help & Mindset' },
+  { id: 'Poetry', label: 'Poetry, Shayari & Gazal' },
 ];
 
 export default function FilterBar({
@@ -34,6 +36,25 @@ export default function FilterBar({
   availableCategories = [],
   shelfTheme,
 }) {
+  // Top bar pills: All Categories + every active shelf/custom category
+  const quickCategoryPills = useMemo(() => {
+    const activeCats = Array.from(
+      new Set(availableCategories.map((c) => String(c || '').trim()).filter(Boolean))
+    ).sort((a, b) => {
+      if (a.toLowerCase() === 'other') return 1;
+      if (b.toLowerCase() === 'other') return -1;
+      return a.localeCompare(b);
+    });
+
+    return [{ id: 'all', label: 'All Categories' }, ...activeCats.map((c) => ({ id: c, label: c }))];
+  }, [availableCategories]);
+
+  // Dropdown options: merged active categories + full predefined list
+  const dropdownCategories = useMemo(() => {
+    const merged = new Set([...availableCategories, ...DEFAULT_BOOK_CATEGORIES]);
+    return Array.from(merged).filter(Boolean);
+  }, [availableCategories]);
+
   const activeCount = [
     selectedLanguage !== 'all',
     selectedGenre !== 'all',
@@ -58,30 +79,31 @@ export default function FilterBar({
       className="border-b transition-colors duration-300"
     >
       <div className="max-w-6xl mx-auto px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2">
-        {/* Quick Genre Pills (Horizontal scroll on mobile, super clean) */}
+        {/* Dynamic Category Pills (Includes Custom Categories & Other) */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-          {GENRES.slice(0, 5).map((g) => {
-            const isSelected = selectedGenre === g.id;
+          {quickCategoryPills.map((cat) => {
+            const isSelected =
+              selectedCategory.toLowerCase() === cat.id.toLowerCase();
             return (
               <button
-                key={g.id}
-                onClick={() => setSelectedGenre(g.id)}
+                key={cat.id}
+                onClick={() => setSelectedCategory(cat.id)}
                 style={
                   isSelected
                     ? { backgroundColor: shelfTheme.accentBg, color: shelfTheme.accentText }
                     : {}
                 }
                 className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition cursor-pointer ${
-                  isSelected ? 'shadow-xs' : 'bg-black/5 hover:bg-black/10 opacity-80'
+                  isSelected ? 'shadow-xs' : 'bg-black/5 hover:bg-black/10 opacity-85'
                 }`}
               >
-                {g.label}
+                {cat.label}
               </button>
             );
           })}
         </div>
 
-        {/* Clever Filter Toggle Button */}
+        {/* Filter Toggle & Reset */}
         <div className="flex items-center gap-1.5 shrink-0">
           {activeCount > 0 && (
             <button
@@ -115,7 +137,7 @@ export default function FilterBar({
         </div>
       </div>
 
-      {/* Expandable Advanced Filter Tray (Language, Genre, Category, Author) */}
+      {/* Expandable Advanced Filter Tray */}
       {isOpen && (
         <div
           style={{ borderColor: shelfTheme.headerBorder }}
@@ -164,7 +186,7 @@ export default function FilterBar({
               <option value="all" className="bg-zinc-900 text-zinc-100">
                 All Shelves / Categories
               </option>
-              {availableCategories.map((cat) => (
+              {dropdownCategories.map((cat) => (
                 <option key={cat} value={cat} className="bg-zinc-900 text-zinc-100">
                   {cat}
                 </option>

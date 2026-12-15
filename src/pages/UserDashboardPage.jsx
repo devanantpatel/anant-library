@@ -11,6 +11,7 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
   const [activeTab, setActiveTab] = useState('books'); // 'books' | 'publish' | 'profile'
   const [providers, setProviders] = useState([]);
   const [submissions, setSubmissions] = useState([]);
+  const [isSyncingBooks, setIsSyncingBooks] = useState(true);
   const [editingBook, setEditingBook] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
 
@@ -25,39 +26,49 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
     }
   }, [user, onNavigate]);
 
-  const loadData = useCallback(async () => {
-    if (!user?.email) return;
-    try {
-      const [provRes, subRes] = await Promise.all([
-        fetch('/api/books-hub?action=providers'),
-        fetch(`/api/books-hub?action=my-submissions&email=${encodeURIComponent(user.email)}`),
-      ]);
-      const [provData, subData] = await Promise.all([provRes.json(), subRes.json()]);
-      if (Array.isArray(provData.providers)) setProviders(provData.providers);
-      if (Array.isArray(subData.books)) setSubmissions(subData.books);
-    } catch {
-      // ignore offline
-    }
-  }, [user?.email]);
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!user?.email) return;
+      if (!silent) setIsSyncingBooks(true);
+      try {
+        const [provRes, subRes] = await Promise.all([
+          fetch('/api/books-hub?action=providers'),
+          fetch(`/api/books-hub?action=my-submissions&email=${encodeURIComponent(user.email)}`),
+        ]);
+        const [provData, subData] = await Promise.all([provRes.json(), subRes.json()]);
+        if (Array.isArray(provData.providers)) setProviders(provData.providers);
+        if (Array.isArray(subData.books)) setSubmissions(subData.books);
+      } catch {
+        // ignore offline
+      } finally {
+        setIsSyncingBooks(false);
+      }
+    },
+    [user?.email]
+  );
 
   useEffect(() => {
-    loadData();
+    loadData(false);
     const id = setInterval(() => {
-      if (document.visibilityState === 'visible') loadData();
-    }, 8000);
+      if (document.visibilityState === 'visible') loadData(true);
+    }, 12000);
     return () => clearInterval(id);
   }, [loadData]);
 
-  const notifyLiveSync = useCallback(() => {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const bc = new BroadcastChannel('anant_library_live_sync');
-      bc.postMessage({ type: 'USER_BOOK_CHANGED', ts: Date.now() });
-      bc.close();
-    }
-    onCatalogUpdated?.();
-  }, [onCatalogUpdated]);
+  const notifyLiveSync = useCallback(
+    (bookDelta = null) => {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('anant_library_live_sync');
+        bc.postMessage({ type: 'USER_BOOK_CHANGED', ts: Date.now(), book: bookDelta });
+        bc.close();
+      }
+      onCatalogUpdated?.(bookDelta);
+    },
+    [onCatalogUpdated]
+  );
 
   const handleToggleHideBook = async (b) => {
+    const nextHidden = !b.is_hidden;
     const res = await fetch('/api/books-hub', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -66,13 +77,14 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
         googleAccessToken: googleToken || undefined,
         userEmail: user.email,
         bookId: b.id,
-        is_hidden: !b.is_hidden,
+        is_hidden: nextHidden,
       }),
     });
     if (res.ok) {
+      const updated = { ...b, is_hidden: nextHidden };
+      setSubmissions((prev) => prev.map((item) => (item.id === b.id ? updated : item)));
       showToast(b.is_hidden ? 'Book is now visible on shelf!' : 'Book hidden from public shelf.');
-      await loadData();
-      notifyLiveSync();
+      notifyLiveSync(updated);
     }
   };
 
@@ -89,9 +101,9 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
       }),
     });
     if (res.ok) {
+      setSubmissions((prev) => prev.filter((item) => item.id !== b.id));
       showToast('Book deleted successfully.');
-      await loadData();
-      notifyLiveSync();
+      notifyLiveSync({ id: b.id, _deleted: true });
     }
   };
 
@@ -137,6 +149,7 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
           {activeTab === 'books' && (
             <UserBooksTab
               books={submissions}
+              isSyncing={isSyncingBooks}
               onEditBook={setEditingBook}
               onToggleHide={handleToggleHideBook}
               onDeleteBook={handleDeleteBook}
@@ -148,9 +161,11 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
             <UserPublishTab
               session={session}
               providers={providers}
-              onPublished={async () => {
-                await loadData();
-                notifyLiveSync();
+              onPublished={(createdBook) => {
+                if (createdBook) {
+                  setSubmissions((prev) => [createdBook, ...prev]);
+                }
+                notifyLiveSync(createdBook);
                 setActiveTab('books');
               }}
             />
@@ -164,10 +179,14 @@ export default function UserDashboardPage({ session, onNavigate, onCatalogUpdate
         book={editingBook}
         session={session}
         onClose={() => setEditingBook(null)}
-        onSaved={async () => {
+        onSaved={(updatedBook) => {
+          if (updatedBook) {
+            setSubmissions((prev) =>
+              prev.map((item) => (item.id === updatedBook.id ? { ...item, ...updatedBook } : item))
+            );
+          }
           showToast('Book details updated!');
-          await loadData();
-          notifyLiveSync();
+          notifyLiveSync(updatedBook);
         }}
       />
     </div>

@@ -18,7 +18,10 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>AnantLibrary — Infinite Books, Offline &amp; Cloud Reader</title>
 
-    <!-- iOS Safari 15/16/17 Compatibility Polyfills (Promise.withResolvers + ES2025 Iterator) -->
+    <!-- Google Identity Services (Required for Continue with Google & Drive Sync) -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+    <!-- iOS Safari 15/16/17 Compatibility Polyfills -->
     <script>
       (function () {
         var g = typeof globalThis !== 'undefined' ? globalThis : window;
@@ -103,21 +106,6 @@
             };
           }
         }
-
-        window.addEventListener('error', function (e) {
-          if (!e || !e.message) return;
-          var existing = document.getElementById('ios-debug-banner');
-          if (!existing && document.body) {
-            existing = document.createElement('div');
-            existing.id = 'ios-debug-banner';
-            existing.style.cssText =
-              'position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:12px/1.4 monospace;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
-            document.body.appendChild(existing);
-          }
-          if (existing) {
-            existing.textContent = 'App Error: ' + e.message;
-          }
-        });
       })();
     </script>
   </head>

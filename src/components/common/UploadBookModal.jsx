@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { X, UploadCloud, FileText, CheckCircle2 } from 'lucide-react';
 import { saveBookOffline } from '../../db/offlineDb';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from './CategorySelector';
 
 export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
   const [file, setFile] = useState(null);
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
+  const [category, setCategory] = useState('Other');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -23,7 +26,6 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
 
     setError('');
     setFile(selected);
-    // File name se clean title nikalna
     const cleanName = selected.name.replace(/\.(pdf|epub)$/i, '').replace(/[-_]/g, ' ');
     setTitle(cleanName);
   };
@@ -38,18 +40,24 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
     try {
       setSaving(true);
       const format = file.name.split('.').pop().toLowerCase();
-      await saveBookOffline({
+      const finalCategory = normalizeCategoryLabel(category);
+      const bookPayload = {
         title: title.trim() || file.name,
         author: author.trim() || 'Local Library',
+        category: finalCategory,
         format,
         fileBlob: file,
         source: 'local',
-      });
+        addedAt: Date.now(),
+      };
+
+      const newId = await saveBookOffline(bookPayload);
 
       setFile(null);
       setTitle('');
       setAuthor('');
-      onBookAdded();
+      setCategory('Other');
+      onBookAdded({ id: newId, ...bookPayload });
       onClose();
     } catch (err) {
       setError('Book save karne mein dikkat aayi: ' + err.message);
@@ -68,21 +76,20 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
           </h2>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* File Dropzone */}
           <label className="flex flex-col items-center justify-center border-2 border-dashed border-stone-700 hover:border-amber-500/70 rounded-xl p-6 cursor-pointer bg-stone-950/60 transition">
             <FileText className="w-9 h-9 text-amber-400 mb-2" />
             <span className="text-sm font-medium text-stone-200 text-center">
               {file ? file.name : 'Tap to choose .PDF or .EPUB file'}
             </span>
             <span className="text-xs text-stone-500 mt-1">
-              Saves locally in browser (Works 100% Offline)
+              Saves locally in browser (Works Offline)
             </span>
             <input
               type="file"
@@ -92,7 +99,6 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
             />
           </label>
 
-          {/* Book Title */}
           <div>
             <label className="block text-xs text-stone-400 mb-1">Book Title</label>
             <input
@@ -105,7 +111,6 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
             />
           </div>
 
-          {/* Author Name */}
           <div>
             <label className="block text-xs text-stone-400 mb-1">Author Name (Optional)</label>
             <input
@@ -116,6 +121,13 @@ export default function UploadBookModal({ isOpen, onClose, onBookAdded }) {
               className="w-full px-3 py-2 bg-stone-950 border border-stone-800 rounded-xl text-sm focus:outline-none focus:border-amber-500"
             />
           </div>
+
+          <CategorySelector
+            label="Category (Select or Type Custom)"
+            value={category}
+            onChange={setCategory}
+            inputClassName="bg-stone-950 border-stone-800 text-stone-100 rounded-xl"
+          />
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
 

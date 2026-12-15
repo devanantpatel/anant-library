@@ -10,10 +10,13 @@ import {
 } from 'lucide-react';
 import { updateOfflineBook, deleteOfflineBook } from '../../db/offlineDb';
 import { compressCoverImageToDataUrl } from '../../services/multiStorageUploader';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from '../common/CategorySelector';
 
 export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme }) {
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
+  const [category, setCategory] = useState('Other');
   const [coverUrl, setCoverUrl] = useState('');
   const [coverPreview, setCoverPreview] = useState('');
   const [isFavorite, setIsFavorite] = useState(false);
@@ -23,6 +26,7 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
     if (!book) return;
     setTitle(book.title || '');
     setAuthor(book.author || '');
+    setCategory(normalizeCategoryLabel(book.category));
     const existingCover = book.coverUrl || book.cover_url || '';
     setCoverUrl(existingCover);
     setCoverPreview(existingCover);
@@ -53,13 +57,15 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
     setSaving(true);
     try {
       const finalCover = coverPreview || coverUrl.trim();
-      await updateOfflineBook(book.id, {
+      const updatedFields = {
         title: title.trim() || book.title,
         author: author.trim() || book.author || 'Unknown Author',
+        category: normalizeCategoryLabel(category),
         coverUrl: finalCover,
         isFavorite,
-      });
-      await onUpdated?.();
+      };
+      await updateOfflineBook(book.id, updatedFields);
+      await onUpdated?.({ ...book, ...updatedFields });
       onClose();
     } finally {
       setSaving(false);
@@ -69,13 +75,13 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
   const handleDelete = async () => {
     if (!window.confirm(`Remove "${book.title}" from My Books?`)) return;
     await deleteOfflineBook(book.id);
-    await onUpdated?.();
+    await onUpdated?.(null, book.id);
     onClose();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto"
       onClick={onClose}
     >
       <form
@@ -86,14 +92,13 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
           color: shelfTheme?.headerText || '#18181b',
           borderColor: shelfTheme?.headerBorder || 'rgba(120, 53, 15, 0.2)',
         }}
-        className="w-full max-w-md rounded-3xl border shadow-2xl p-5 sm:p-6 space-y-4"
+        className="w-full max-w-md rounded-3xl border shadow-2xl p-5 sm:p-6 space-y-4 my-auto"
       >
-        {/* Header */}
         <div className="flex items-center justify-between pb-2.5 border-b border-black/10">
           <div>
             <h3 className="font-bold text-base">Book Settings &amp; Cover</h3>
             <p className="text-[11px] opacity-65">
-              Update cover image, title, author, or favorite status
+              Update cover image, title, author, category, or favorite status
             </p>
           </div>
           <button
@@ -105,7 +110,6 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
           </button>
         </div>
 
-        {/* Cover Preview + Upload & URL Controls */}
         <div className="flex items-start gap-4 p-3.5 rounded-2xl bg-black/5 border border-black/10">
           <div className="w-18 h-26 rounded-xl overflow-hidden border border-black/15 bg-gradient-to-br from-amber-800 to-stone-900 flex items-center justify-center shrink-0 shadow-md">
             {coverPreview ? (
@@ -160,7 +164,6 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
           </div>
         </div>
 
-        {/* Title & Author Inputs */}
         <div className="space-y-3">
           <div>
             <label className="block text-xs font-bold mb-1">Book Title</label>
@@ -184,9 +187,15 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
               className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 border border-black/15 focus:outline-none focus:ring-2 focus:ring-amber-600/30"
             />
           </div>
+
+          <CategorySelector
+            label="Category (Select or Type Custom)"
+            value={category}
+            onChange={setCategory}
+            inputClassName="px-3.5 py-2 rounded-xl text-sm bg-black/5 border-black/15"
+          />
         </div>
 
-        {/* Favorite Toggle */}
         <button
           type="button"
           onClick={() => setIsFavorite(!isFavorite)}
@@ -200,7 +209,6 @@ export default function BookSettingsModal({ book, onClose, onUpdated, shelfTheme
           <span>{isFavorite ? 'Starred in Favorites ✓' : 'Add to Favorites'}</span>
         </button>
 
-        {/* Bottom Actions */}
         <div className="flex items-center justify-between gap-2 pt-3 border-t border-black/10">
           <button
             type="button"

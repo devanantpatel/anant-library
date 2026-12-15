@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UploadCloud,
   Link2,
@@ -9,6 +9,7 @@ import {
   BookOpen,
   Eye,
   X,
+  Clock,
 } from 'lucide-react';
 import {
   optimizePdfIfNeeded,
@@ -20,19 +21,11 @@ import {
 } from '../../services/multiStorageUploader';
 import { downloadExternalBookBlob } from '../../services/externalBooksApi';
 import { subscribeTransfers, formatBytes } from '../../services/transferTracker';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from '../common/CategorySelector';
 import ReaderWorkspace from '../reader/ReaderWorkspace';
 
-const GENRE_OPTIONS = [
-  'Community Releases',
-  'Computer Science & Tech',
-  'Philosophy & Self-Growth',
-  'Classic Literature',
-  'Science & Mathematics',
-  'History & Biography',
-  'Hindi & Indian Classics',
-];
-
-export default function AdminUploadTab({ session, storages, onUploaded }) {
+export default function AdminUploadTab({ session, storages, existingCategories = [], onUploaded }) {
   const { user, googleToken, linkUserGoogleDrive } = session;
 
   const [selectedTarget, setSelectedTarget] = useState('personal_drive');
@@ -41,7 +34,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
-  const [category, setCategory] = useState('Community Releases');
+  const [category, setCategory] = useState('Other');
   const [format, setFormat] = useState('pdf');
 
   const [coverFile, setCoverFile] = useState(null);
@@ -55,9 +48,17 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
   const [uploading, setUploading] = useState(false);
 
   const [previewBookObj, setPreviewBookObj] = useState(null);
+  const transferStartRef = useRef(0);
 
   useEffect(() => {
-    return subscribeTransfers(setActiveTransfers);
+    return subscribeTransfers((list) => {
+      if (list.length > 0 && !transferStartRef.current) {
+        transferStartRef.current = Date.now();
+      } else if (list.length === 0) {
+        transferStartRef.current = 0;
+      }
+      setActiveTransfers(list);
+    });
   }, []);
 
   useEffect(() => {
@@ -231,6 +232,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
         }
       }
 
+      const finalCategory = normalizeCategoryLabel(category);
       setStepLabel('Saving book record to AnantLibrary...');
       const res = await fetch('/api/books-hub', {
         method: 'POST',
@@ -241,7 +243,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
           userEmail: user?.email,
           title,
           author,
-          category,
+          category: finalCategory,
           format,
           file_size_bytes: uploadResult.fileSizeBytes,
           cover_url: finalCoverUrl,
@@ -255,19 +257,45 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Publish failed');
 
-      setStatus({ type: 'success', text: 'Book & cover uploaded and published live!' });
+      const createdBook = data.book || {
+        id: data.bookId || Date.now(),
+        title,
+        author: author || 'Admin',
+        category: finalCategory,
+        format,
+        cover_url: finalCoverUrl,
+        file_url: uploadResult.fileUrl,
+        storage_type: uploadResult.storageType,
+        approval_status: 'approved',
+        publisher_role: 'admin',
+        submitter_name: user?.full_name || 'Admin',
+        submitter_email: user?.email,
+      };
+
+      setStatus({ type: 'success', text: 'Book & cover uploaded and added to shelf!' });
       setSelectedFile(null);
       setDirectUrl('');
       setTitle('');
       setAuthor('');
       clearCoverImage();
-      onUploaded?.();
+      onUploaded?.(createdBook);
     } catch (err) {
       setStatus({ type: 'error', text: err.message });
     } finally {
       setUploading(false);
       setStepLabel('');
     }
+  };
+
+  const getEtaLabel = (tr) => {
+    if (!tr || !tr.totalBytes || tr.loadedBytes <= 0 || !transferStartRef.current) {
+      return 'Estimating time...';
+    }
+    const elapsed = Math.max(0.5, (Date.now() - transferStartRef.current) / 1000);
+    const rate = tr.loadedBytes / elapsed;
+    if (rate <= 0) return 'Calculating...';
+    const remSec = Math.ceil(Math.max(0, tr.totalBytes - tr.loadedBytes) / rate);
+    return remSec < 60 ? `~${remSec}s left` : `~${Math.floor(remSec / 60)}m ${remSec % 60}s left`;
   };
 
   return (
@@ -328,7 +356,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
             </h4>
             <p className="text-xs text-zinc-400 truncate">
               {author.trim() || 'Unknown Author'} •{' '}
-              <span className="text-amber-400">{category}</span>
+              <span className="text-amber-400">{normalizeCategoryLabel(category)}</span>
             </p>
             <div className="pt-1 flex items-center justify-center gap-2 text-[11px] text-zinc-500">
               <span className="uppercase px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800">
@@ -348,7 +376,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
         <div>
           <h3 className="text-base font-bold text-amber-400">Admin Direct Book Publisher</h3>
           <p className="text-xs text-zinc-400">
-            Upload book + cover image to Drive/Cloud with real-time speed &amp; content preview
+            Upload book + cover image to Drive/Cloud with real-time percentage, ETA &amp; custom category
           </p>
         </div>
 
@@ -372,7 +400,9 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
                 {activeTransfers[0]?.title || stepLabel || 'Preparing transfer...'}
               </span>
               <span className="font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
-                {activeTransfers[0]?.speedText || 'Starting...'}
+                {activeTransfers[0]?.totalBytes > 0
+                  ? `${activeTransfers[0].percent}%`
+                  : activeTransfers[0]?.speedText || 'Working...'}
               </span>
             </div>
 
@@ -381,7 +411,7 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
                 className="h-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-all duration-150"
                 style={{
                   width: `${
-                    activeTransfers[0]?.totalBytes > 0 ? activeTransfers[0].percent : 35
+                    activeTransfers[0]?.totalBytes > 0 ? activeTransfers[0].percent : 45
                   }%`,
                 }}
               />
@@ -392,11 +422,11 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
                 {activeTransfers[0]
                   ? `${formatBytes(activeTransfers[0].loadedBytes)} / ${formatBytes(
                       activeTransfers[0].totalBytes
-                    )}`
+                    )} (${activeTransfers[0].speedText})`
                   : stepLabel}
               </span>
-              <span>
-                {activeTransfers[0]?.totalBytes > 0 ? `${activeTransfers[0].percent}%` : 'Working...'}
+              <span className="flex items-center gap-1 text-amber-300">
+                <Clock className="w-3 h-3" /> {getEtaLabel(activeTransfers[0])}
               </span>
             </div>
           </div>
@@ -504,20 +534,15 @@ export default function AdminUploadTab({ session, storages, onUploaded }) {
               className="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1">Shelf Category</label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm"
-            >
-              {GENRE_OPTIONS.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
-          </div>
+
+          <CategorySelector
+            label="Shelf Category (or + Custom)"
+            value={category}
+            onChange={setCategory}
+            extraCategories={existingCategories}
+            inputClassName="px-3.5 py-2 rounded-xl bg-zinc-950 border-zinc-700 text-sm text-zinc-100"
+          />
+
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1">Format</label>
             <select

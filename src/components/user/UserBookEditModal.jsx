@@ -5,22 +5,14 @@ import {
   compressCoverImageToDataUrl,
 } from '../../services/multiStorageUploader';
 import { downloadExternalBookBlob } from '../../services/externalBooksApi';
+import { normalizeCategoryLabel } from '../../config/bookCategories';
+import CategorySelector from '../common/CategorySelector';
 import ReaderWorkspace from '../reader/ReaderWorkspace';
-
-const GENRE_OPTIONS = [
-  'Community Releases',
-  'Computer Science & Tech',
-  'Philosophy & Self-Growth',
-  'Classic Literature',
-  'Science & Mathematics',
-  'History & Biography',
-  'Hindi & Indian Classics',
-];
 
 export default function UserBookEditModal({ book, session, onClose, onSaved }) {
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
-  const [category, setCategory] = useState('Community Releases');
+  const [category, setCategory] = useState('Other');
   const [coverUrl, setCoverUrl] = useState('');
   const [fileUrl, setFileUrl] = useState('');
   const [coverFile, setCoverFile] = useState(null);
@@ -34,7 +26,7 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
     if (!book) return;
     setTitle(book.title || '');
     setAuthor(book.author || '');
-    setCategory(book.category || 'Community Releases');
+    setCategory(normalizeCategoryLabel(book.category));
     setCoverUrl(book.cover_url || '');
     setFileUrl(book.file_url || '');
     setCoverFile(null);
@@ -79,6 +71,7 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
         }
       }
 
+      const finalCategory = normalizeCategoryLabel(category);
       const res = await fetch('/api/books-hub', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -89,14 +82,21 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
           bookId: book.id,
           title,
           author,
-          category,
+          category: finalCategory,
           cover_url: finalCover,
           file_url: fileUrl,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update book');
-      onSaved?.();
+      onSaved?.({
+        ...book,
+        title,
+        author,
+        category: finalCategory,
+        cover_url: finalCover,
+        file_url: fileUrl,
+      });
       onClose();
     } catch (err) {
       setErrMsg(err.message);
@@ -112,7 +112,7 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
     setLoadingPreview(true);
     try {
       const blob = await downloadExternalBookBlob(target, title || book.title);
-      const head = await blob.slice(0, 32).text();
+      const head = await blob.slice(0, 64).text();
       const trimmed = head.trimStart();
       if (
         trimmed.toLowerCase().startsWith('<!doctype') ||
@@ -121,7 +121,7 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
         throw new Error('File URL returned an HTML webpage instead of a valid PDF/EPUB.');
       }
 
-      const detectedFormat = trimmed.startsWith('%PDF')
+      const detectedFormat = head.includes('%PDF-')
         ? 'pdf'
         : trimmed.startsWith('PK')
           ? 'epub'
@@ -161,7 +161,7 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
             <div>
               <h3 className="font-bold text-base">Edit Your Uploaded Book</h3>
               <p className="text-xs text-zinc-500">
-                Update book details, upload a cover image, or click the book to preview content
+                Update book details, pick or type a custom category, or preview content
               </p>
             </div>
             <button
@@ -235,20 +235,13 @@ export default function UserBookEditModal({ book, session, onClose, onSaved }) {
                     className="w-full px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Shelf Category</label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700"
-                  >
-                    {GENRE_OPTIONS.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+
+                <CategorySelector
+                  label="Shelf Category (or + Custom)"
+                  value={category}
+                  onChange={setCategory}
+                  inputClassName="px-3.5 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700"
+                />
               </div>
 
               <div>
