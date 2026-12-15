@@ -18,33 +18,107 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>AnantLibrary — Infinite Books, Offline &amp; Cloud Reader</title>
 
-    <!-- iOS Safari 16/17 Compatibility Polyfill (Prevents pdfjs-dist crash on WebKit) -->
+    <!-- iOS Safari 15/16/17 Compatibility Polyfills (Promise.withResolvers + ES2025 Iterator) -->
     <script>
-      if (typeof Promise !== 'undefined' && !Promise.withResolvers) {
-        Promise.withResolvers = function () {
-          var resolve, reject;
-          var promise = new Promise(function (res, rej) {
-            resolve = res;
-            reject = rej;
-          });
-          return { promise: promise, resolve: resolve, reject: reject };
-        };
-      }
+      (function () {
+        var g = typeof globalThis !== 'undefined' ? globalThis : window;
 
-      window.addEventListener('error', function (e) {
-        if (!e || !e.message) return;
-        var existing = document.getElementById('ios-debug-banner');
-        if (!existing && document.body) {
-          existing = document.createElement('div');
-          existing.id = 'ios-debug-banner';
-          existing.style.cssText =
-            'position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:12px/1.4 monospace;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
-          document.body.appendChild(existing);
+        if (typeof Promise !== 'undefined' && !Promise.withResolvers) {
+          Promise.withResolvers = function () {
+            var resolve, reject;
+            var promise = new Promise(function (res, rej) {
+              resolve = res;
+              reject = rej;
+            });
+            return { promise: promise, resolve: resolve, reject: reject };
+          };
         }
-        if (existing) {
-          existing.textContent = 'App Error: ' + e.message;
+
+        if (typeof g.Iterator === 'undefined') {
+          var ArrayIteratorProto = Object.getPrototypeOf([][Symbol.iterator]());
+          var IteratorProto = Object.getPrototypeOf(ArrayIteratorProto);
+
+          function IteratorPolyfill() {}
+          if (IteratorProto && typeof IteratorProto === 'object') {
+            IteratorPolyfill.prototype = IteratorProto;
+          }
+
+          IteratorPolyfill.from = function (iterable) {
+            if (iterable != null && typeof iterable[Symbol.iterator] === 'function') {
+              return iterable[Symbol.iterator]();
+            }
+            if (iterable != null && typeof iterable.next === 'function') {
+              return iterable;
+            }
+            throw new TypeError('Iterator.from requires an iterable or iterator');
+          };
+
+          g.Iterator = IteratorPolyfill;
         }
-      });
+
+        var proto = g.Iterator && g.Iterator.prototype;
+        if (proto) {
+          if (!proto.map) {
+            proto.map = function (fn) {
+              var iter = this;
+              var i = 0;
+              return {
+                [Symbol.iterator]: function () {
+                  return this;
+                },
+                next: function () {
+                  var step = iter.next();
+                  if (step.done) return { done: true, value: undefined };
+                  return { done: false, value: fn(step.value, i++) };
+                },
+              };
+            };
+          }
+          if (!proto.filter) {
+            proto.filter = function (fn) {
+              var iter = this;
+              var i = 0;
+              return {
+                [Symbol.iterator]: function () {
+                  return this;
+                },
+                next: function () {
+                  while (true) {
+                    var step = iter.next();
+                    if (step.done) return { done: true, value: undefined };
+                    if (fn(step.value, i++)) return { done: false, value: step.value };
+                  }
+                },
+              };
+            };
+          }
+          if (!proto.toArray) {
+            proto.toArray = function () {
+              var arr = [];
+              var step;
+              while (!(step = this.next()).done) {
+                arr.push(step.value);
+              }
+              return arr;
+            };
+          }
+        }
+
+        window.addEventListener('error', function (e) {
+          if (!e || !e.message) return;
+          var existing = document.getElementById('ios-debug-banner');
+          if (!existing && document.body) {
+            existing = document.createElement('div');
+            existing.id = 'ios-debug-banner';
+            existing.style.cssText =
+              'position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:12px/1.4 monospace;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
+            document.body.appendChild(existing);
+          }
+          if (existing) {
+            existing.textContent = 'App Error: ' + e.message;
+          }
+        });
+      })();
     </script>
   </head>
   <body>
