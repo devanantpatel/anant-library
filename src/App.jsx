@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import { getAllOfflineBooks, saveBookOffline, updateOfflineBook } from './db/offlineDb';
 import { downloadExternalBookBlob } from './services/externalBooksApi';
 import { SHELF_THEMES } from './config/shelfThemes';
@@ -7,12 +7,14 @@ import { useExternalLibraries } from './hooks/useExternalLibraries';
 import { useAutoCloudSync } from './hooks/useAutoCloudSync';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { buildLibraryViewData } from './utils/librarySections';
+import { readBookParamFromUrl, findBookByShareParam } from './utils/bookShare';
 import SplashLoader from './components/common/SplashLoader';
 import Navbar from './components/common/Navbar';
 import FilterBar from './components/common/FilterBar';
 import SideMenuDrawer from './components/common/SideMenuDrawer';
 import CloudSyncModal from './components/common/CloudSyncModal';
 import UploadBookModal from './components/common/UploadBookModal';
+import ShareBookModal from './components/common/ShareBookModal';
 import TransferProgressBar from './components/common/TransferProgressBar';
 import ShelfLoadingState from './components/common/ShelfLoadingState';
 import InstallAppBanner from './components/common/InstallAppBanner';
@@ -111,7 +113,10 @@ export default function App() {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [activeBook, setActiveBook] = useState(null);
   const [settingsBook, setSettingsBook] = useState(null);
+  const [shareBook, setShareBook] = useState(null);
   const [statusBanner, setStatusBanner] = useState('');
+
+  const deepLinkHandledRef = useRef(false);
 
   const shelfTheme = SHELF_THEMES[shelfThemeId] || SHELF_THEMES.day;
   const userSession = useUserSession();
@@ -127,13 +132,17 @@ export default function App() {
   );
 
   const navigate = useCallback((path) => {
+    setShareBook(null);
     window.history.pushState({}, '', path);
     setRoutePath(path);
     window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
-    const onPop = () => setRoutePath(window.location.pathname || '/');
+    const onPop = () => {
+      setShareBook(null);
+      setRoutePath(window.location.pathname || '/');
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -332,6 +341,7 @@ export default function App() {
       lastOpenedAt: Date.now(),
       currentPage: Math.max(1, Number(book.currentPage || book.lastLocation || 1)),
     };
+    setShareBook(null);
     setActiveBook(openedBook);
     await updateOfflineBook(book.id, {
       format: detected,
@@ -391,11 +401,47 @@ export default function App() {
       const newId = await saveBookOffline(newBookRecord);
       const savedBook = { id: newId, ...newBookRecord };
       setOfflineBooks((prev) => [savedBook, ...prev]);
+      setShareBook(null);
       setActiveBook(savedBook);
     } catch (err) {
       showToast(err.message || 'Unable to load book right now.');
     }
   };
+
+  useEffect(() => {
+    if (deepLinkHandledRef.current || routePath !== '/' || showSplash) return;
+    const shareId = readBookParamFromUrl();
+    if (!shareId) {
+      deepLinkHandledRef.current = true;
+      return;
+    }
+
+    const offlineMatch = findBookByShareParam(shareId, [offlineBooks]);
+    if (offlineMatch?.fileBlob) {
+      deepLinkHandledRef.current = true;
+      handleOpenOfflineBook(offlineMatch);
+      return;
+    }
+
+    if (isCatalogLoading && adminBooks.length === 0 && communityBooks.length === 0) return;
+
+    const catalogMatch = findBookByShareParam(shareId, [adminBooks, communityBooks, offlineBooks]);
+    if (catalogMatch) {
+      deepLinkHandledRef.current = true;
+      if (catalogMatch.fileBlob) {
+        handleOpenOfflineBook(catalogMatch);
+      } else {
+        handleOpenExternalBook(catalogMatch);
+      }
+    }
+  }, [
+    routePath,
+    showSplash,
+    isCatalogLoading,
+    adminBooks,
+    communityBooks,
+    offlineBooks,
+  ]);
 
   if (routePath === '/login') {
     return (
@@ -558,6 +604,7 @@ export default function App() {
             <UnifiedShelfCabinet
               sections={anantSections}
               onOpenBook={handleOpenExternalBook}
+              onShareBook={(b) => setShareBook(b)}
               shelfTheme={shelfTheme}
             />
           ))}
@@ -573,6 +620,7 @@ export default function App() {
             <UnifiedShelfCabinet
               sections={communitySections}
               onOpenBook={handleOpenExternalBook}
+              onShareBook={(b) => setShareBook(b)}
               shelfTheme={shelfTheme}
               topBannerAction={
                 <button
@@ -604,6 +652,7 @@ export default function App() {
               sections={myUploadSections}
               onOpenBook={handleOpenOfflineBook}
               onOpenBookSettings={(book) => setSettingsBook(book)}
+              onShareBook={(b) => setShareBook(b)}
               shelfTheme={shelfTheme}
               topBannerAction={
                 <>
@@ -637,6 +686,7 @@ export default function App() {
             <UnifiedShelfCabinet
               sections={otherLibrarySections}
               onOpenBook={handleOpenExternalBook}
+              onShareBook={(b) => setShareBook(b)}
               shelfTheme={shelfTheme}
               topBannerAction={
                 externalLibs.externalError ? (
@@ -735,6 +785,15 @@ export default function App() {
         shelfTheme={shelfTheme}
       />
 
+      {shareBook && (
+        <ShareBookModal
+          key={String(shareBook.id || shareBook.title)}
+          book={shareBook}
+          onClose={() => setShareBook(null)}
+          shelfTheme={shelfTheme}
+        />
+      )}
+
       <TransferProgressBar />
 
       <UserOnboardingTour
@@ -753,10 +812,12 @@ export default function App() {
           <ReaderWorkspace
             book={activeBook}
             onClose={() => {
+              setShareBook(null);
               setActiveBook(null);
               loadOfflineBooks();
             }}
             onBookUpdated={loadOfflineBooks}
+            onShareBook={(b) => setShareBook(b)}
           />
         </Suspense>
       )}

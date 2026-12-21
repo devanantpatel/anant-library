@@ -7,6 +7,7 @@ function ShelfSectionRow({
   books,
   onOpenBook,
   onOpenBookSettings,
+  onShareBook,
   loadingBookId,
   onLoadMoreForSection,
   isLoadingMore = false,
@@ -15,13 +16,11 @@ function ShelfSectionRow({
   const [isExpanded, setIsExpanded] = useState(false);
   const sectionRef = useRef(null);
 
-  // Expanded view ke last slot mein Load More card dikhane ke liye combined list
   const expandedItems =
     typeof onLoadMoreForSection === 'function'
       ? [...books, { __isLoadMoreCard: true, id: `load-more-${categoryTitle}` }]
       : books;
 
-  // Collapse karne par section ke top par smooth scroll wapas laane ke liye
   const handleToggleExpand = () => {
     const nextState = !isExpanded;
     setIsExpanded(nextState);
@@ -32,7 +31,6 @@ function ShelfSectionRow({
 
   return (
     <section ref={sectionRef} className="relative">
-      {/* Sticky Category Header: Jab tak is category ki rows scroll hongi, Collapse button hamesha visible rahega */}
       <div
         style={{
           color: shelfTheme.cardText,
@@ -89,7 +87,6 @@ function ShelfSectionRow({
         </div>
       </div>
 
-      {/* Shelf Content: Always keeps shelf structure even if 0 books match */}
       {books.length === 0 ? (
         <div>
           <div className="px-4 sm:px-6 py-6 min-h-[175px] flex flex-col items-center justify-center text-center opacity-60">
@@ -103,7 +100,6 @@ function ShelfSectionRow({
           <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
         </div>
       ) : !isExpanded ? (
-        /* Horizontal Scroll Mode */
         <div>
           <div className="flex gap-4 sm:gap-5 overflow-x-auto px-3 sm:px-6 pt-1 pb-2.5 items-end min-h-[210px]">
             {books.map((book, idx) => (
@@ -119,6 +115,7 @@ function ShelfSectionRow({
                   index={idx}
                   onOpenBook={onOpenBook}
                   onOpenBookSettings={onOpenBookSettings}
+                  onShareBook={onShareBook}
                 />
               </div>
             ))}
@@ -141,7 +138,6 @@ function ShelfSectionRow({
           <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
         </div>
       ) : (
-        /* Vertically Expanded Grid Mode */
         <div>
           {Array.from({ length: Math.ceil(expandedItems.length / 4) }).map((_, rowIdx) => {
             const rowSlice = expandedItems.slice(rowIdx * 4, rowIdx * 4 + 4);
@@ -184,6 +180,7 @@ function ShelfSectionRow({
                           index={rowIdx * 4 + idx}
                           onOpenBook={onOpenBook}
                           onOpenBookSettings={onOpenBookSettings}
+                          onShareBook={onShareBook}
                         />
                       </div>
                     );
@@ -203,13 +200,13 @@ export default function UnifiedShelfCabinet({
   sections = [],
   onOpenBook,
   onOpenBookSettings,
+  onShareBook,
   loadingBookId,
   shelfTheme,
   topBannerAction,
 }) {
   return (
     <div className="h-full max-w-6xl mx-auto px-2 sm:px-5 py-2.5 flex flex-col overflow-hidden">
-      {/* Fixed Outer Bookshelf Cabinet Border; Only Inner Rows Scroll Vertically */}
       <div
         style={{
           background: shelfTheme.cabinetBg,
@@ -226,7 +223,6 @@ export default function UnifiedShelfCabinet({
           </div>
         )}
 
-        {/* Internally Scrollable Shelves Container */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-black/10">
           {sections.map((sec) => (
             <ShelfSectionRow
@@ -235,6 +231,7 @@ export default function UnifiedShelfCabinet({
               books={sec.books}
               onOpenBook={onOpenBook}
               onOpenBookSettings={onOpenBookSettings}
+              onShareBook={onShareBook}
               loadingBookId={loadingBookId}
               onLoadMoreForSection={sec.onLoadMore}
               isLoadingMore={sec.isLoadingMore}

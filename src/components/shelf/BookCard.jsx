@@ -1,5 +1,5 @@
-import React from 'react';
-import { BookOpen, Settings, Check, Heart } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { BookOpen, Settings, Check, Heart, Share2 } from 'lucide-react';
 
 const COVER_PALETTES = [
   'from-[#1E3A5F] via-[#13263E] to-[#0B1624]',
@@ -9,9 +9,36 @@ const COVER_PALETTES = [
   'from-[#3B2645] via-[#26182D] to-[#140C18]',
 ];
 
-export default function BookCard({ book, index, onOpenBook, onOpenBookSettings }) {
+function resolveCoverSrc(book) {
+  const raw = book?.coverUrl || book?.cover_url || book?.cover || '';
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('http://')) {
+    return trimmed.replace(/^http:\/\//i, 'https://');
+  }
+  return trimmed;
+}
+
+export default function BookCard({
+  book,
+  index,
+  onOpenBook,
+  onOpenBookSettings,
+  onShareBook,
+}) {
   const palette = COVER_PALETTES[index % COVER_PALETTES.length];
   const hasSettings = typeof book.id === 'number' && typeof onOpenBookSettings === 'function';
+  const hasShare = typeof onShareBook === 'function';
+
+  const resolvedSrc = resolveCoverSrc(book);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedSrc, book?.id]);
+
+  const showImage = Boolean(resolvedSrc) && !imgFailed;
 
   return (
     <div className="group relative flex flex-col items-center">
@@ -31,22 +58,24 @@ export default function BookCard({ book, index, onOpenBook, onOpenBookSettings }
           </div>
         )}
 
-        {book.coverUrl ? (
+        {showImage ? (
           <img
-            src={book.coverUrl}
-            alt={book.title}
+            src={resolvedSrc}
+            alt={book.title || 'Book cover'}
             className="w-full h-full object-cover"
-            loading="lazy"
+            loading="eager"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
           />
         ) : (
           <div className="w-full h-full p-3 pl-4 flex flex-col justify-between text-[#F5EBD6]">
             <span className="text-[9px] uppercase tracking-widest text-amber-300 font-bold">
-              {book.format}
+              {book.format || 'BOOK'}
             </span>
             <h3 className="font-serif-display font-bold text-xs sm:text-sm leading-snug line-clamp-4">
               {book.title}
             </h3>
-            <p className="text-[10px] text-[#F5EBD6]/70 truncate">{book.author}</p>
+            <p className="text-[10px] text-[#F5EBD6]/70 truncate">{book.author || 'AnantLibrary'}</p>
           </div>
         )}
 
@@ -67,13 +96,29 @@ export default function BookCard({ book, index, onOpenBook, onOpenBookSettings }
         </div>
       </div>
 
-      {/* Book Title + Settings Gear Icon */}
+      {/* Book Title + Share & Settings Icons */}
       <div className="mt-1.5 w-full flex items-center justify-center gap-1 px-1">
-        <span className="text-[11px] font-medium truncate max-w-[112px] opacity-90">
+        <span className="text-[11px] font-medium truncate max-w-[98px] opacity-90">
           {book.title}
         </span>
+
+        {hasShare && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onShareBook(book);
+            }}
+            title="Share Book Link"
+            className="p-0.5 rounded opacity-75 hover:opacity-100 hover:bg-black/15 transition cursor-pointer shrink-0"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         {hasSettings && (
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               onOpenBookSettings(book);
