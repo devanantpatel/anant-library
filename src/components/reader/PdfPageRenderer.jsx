@@ -65,6 +65,20 @@ async function readBlobToUint8Array(blob) {
   });
 }
 
+function normalizeText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeWord(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+    .trim();
+}
+
 export default function PdfPageRenderer({
   fileBlob,
   currentPage,
@@ -75,6 +89,8 @@ export default function PdfPageRenderer({
   pageHighlights = [],
   pageWrapperRef,
   fontSizeScale = 1,
+  activeSpokenText = '',
+  activeWordText = '',
   theme,
 }) {
   const canvasRef = useRef(null);
@@ -82,10 +98,11 @@ export default function PdfPageRenderer({
   const canvasBoxRef = useRef(null);
   const pdfLibRef = useRef(null);
   const [pdfDoc, setPdfDoc] = useState(null);
+  const [pageTextContent, setPageTextContent] = useState(null);
+  const [viewportMeta, setViewportMeta] = useState(null);
   const [rendering, setRendering] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
-  // 1. Load PDF using iOS 15-18 compatible PDF.js v3.11.174
   useEffect(() => {
     let active = true;
     let currentDoc = null;
@@ -180,7 +197,6 @@ export default function PdfPageRenderer({
     };
   }, [fileBlob]);
 
-  // 2. Render PDF Canvas + Text Layer
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current || !pdfLibRef.current) return;
     let cancelled = false;
@@ -190,7 +206,6 @@ export default function PdfPageRenderer({
     async function renderPage() {
       setRendering(true);
       try {
-        const pdfjsLib = pdfLibRef.current;
         const safePage = Math.max(1, Math.min(currentPage, pdfDoc.numPages));
         const page = await pdfDoc.getPage(safePage);
         if (cancelled) return;
@@ -202,7 +217,6 @@ export default function PdfPageRenderer({
         const viewport = page.getViewport({ scale });
 
         const canvas = canvasRef.current;
-        const textLayerDiv = textLayerRef.current;
         if (!canvas || cancelled) return;
 
         const context = canvas.getContext('2d');
@@ -225,57 +239,16 @@ export default function PdfPageRenderer({
         });
         await renderTask.promise;
 
-        if (textLayerDiv && !cancelled) {
-          textLayerDiv.innerHTML = '';
-          textLayerDiv.style.width = `${cssWidth}px`;
-          textLayerDiv.style.height = `${cssHeight}px`;
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
 
-          const textContent = await page.getTextContent();
-          if (cancelled) return;
-
-          const measureCtx = document.createElement('canvas').getContext('2d');
-
-          textContent.items.forEach((item, idx) => {
-            if (!item.str) return;
-
-            const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-            const fontHeight = Math.hypot(tx[2], tx[3]);
-            const angle = Math.atan2(tx[1], tx[0]);
-
-            const nextItem = textContent.items[idx + 1];
-            let needsSpace = !item.str.endsWith(' ');
-            if (nextItem && nextItem.str && nextItem.str.startsWith(' ')) {
-              needsSpace = false;
-            }
-            const displayStr = needsSpace ? `${item.str} ` : item.str;
-
-            const span = document.createElement('span');
-            span.textContent = displayStr;
-
-            const topPos = tx[5] - fontHeight * 0.82;
-            const leftPos = tx[4];
-
-            span.style.left = `${leftPos}px`;
-            span.style.top = `${topPos}px`;
-            span.style.fontSize = `${fontHeight}px`;
-            span.style.lineHeight = '1';
-            span.style.fontFamily = 'sans-serif';
-
-            measureCtx.font = `${fontHeight}px sans-serif`;
-            const measuredWidth = measureCtx.measureText(item.str).width;
-            const targetWidth = item.width * scale;
-            const scaleX = measuredWidth > 0 && targetWidth > 0 ? targetWidth / measuredWidth : 1;
-
-            const transforms = [];
-            if (angle !== 0) transforms.push(`rotate(${angle}rad)`);
-            if (Math.abs(scaleX - 1) > 0.02) transforms.push(`scaleX(${scaleX})`);
-            if (transforms.length > 0) {
-              span.style.transform = transforms.join(' ');
-            }
-
-            textLayerDiv.appendChild(span);
-          });
-        }
+        setViewportMeta({
+          cssWidth,
+          cssHeight,
+          scale,
+          transform: viewport.transform,
+        });
+        setPageTextContent(textContent);
       } catch (err) {
         if (!cancelled && err?.name !== 'RenderingCancelledException') {
           setPdfError(err?.message || 'Failed to render PDF page.');
@@ -300,6 +273,154 @@ export default function PdfPageRenderer({
       }
     };
   }, [pdfDoc, currentPage, fontSizeScale]);
+
+  // 3. Sentence + Word Karaoke Highlight Overlay on PDF
+  useEffect(() => {
+    const textLayerDiv = textLayerRef.current;
+    const pdfjsLib = pdfLibRef.current;
+    const boxEl = canvasBoxRef.current;
+    if (!textLayerDiv || !pdfjsLib || !pageTextContent || !viewportMeta || !boxEl) return;
+
+    textLayerDiv.innerHTML = '';
+    textLayerDiv.style.width = `${viewportMeta.cssWidth}px`;
+    textLayerDiv.style.height = `${viewportMeta.cssHeight}px`;
+
+    boxEl.querySelectorAll('[data-lyric-box="1"]').forEach((el) => el.remove());
+
+    const measureCtx = document.createElement('canvas').getContext('2d');
+    const normSpoken = normalizeText(activeSpokenText);
+    const normActiveWord = normalizeWord(activeWordText);
+    const hasHighlight = normSpoken.length > 0 || normActiveWord.length > 0;
+    const spokenWords = new Set(
+      normSpoken
+        .split(/\s+/)
+        .map(normalizeWord)
+        .filter((w) => w.length > 1)
+    );
+
+    const sentenceSpans = [];
+    const wordSpans = [];
+
+    pageTextContent.items.forEach((item, idx) => {
+      if (!item.str) return;
+
+      const tx = pdfjsLib.Util.transform(viewportMeta.transform, item.transform);
+      const fontHeight = Math.hypot(tx[2], tx[3]);
+      const angle = Math.atan2(tx[1], tx[0]);
+
+      const nextItem = pageTextContent.items[idx + 1];
+      let needsSpace = !item.str.endsWith(' ');
+      if (nextItem && nextItem.str && nextItem.str.startsWith(' ')) {
+        needsSpace = false;
+      }
+      const displayStr = needsSpace ? `${item.str} ` : item.str;
+
+      const span = document.createElement('span');
+      span.textContent = displayStr;
+
+      const topPos = tx[5] - fontHeight * 0.82;
+      const leftPos = tx[4];
+
+      span.style.left = `${leftPos}px`;
+      span.style.top = `${topPos}px`;
+      span.style.fontSize = `${fontHeight}px`;
+      span.style.lineHeight = '1';
+      span.style.fontFamily = 'sans-serif';
+
+      measureCtx.font = `${fontHeight}px sans-serif`;
+      const measuredWidth = measureCtx.measureText(item.str).width;
+      const targetWidth = item.width * viewportMeta.scale;
+      const scaleX = measuredWidth > 0 && targetWidth > 0 ? targetWidth / measuredWidth : 1;
+
+      const transforms = [];
+      if (angle !== 0) transforms.push(`rotate(${angle}rad)`);
+      if (Math.abs(scaleX - 1) > 0.02) transforms.push(`scaleX(${scaleX})`);
+      if (transforms.length > 0) {
+        span.style.transform = transforms.join(' ');
+      }
+
+      if (hasHighlight) {
+        const normItem = normalizeText(item.str);
+        const normItemWord = normalizeWord(item.str);
+
+        const isSentenceMatch =
+          normSpoken.length > 3 &&
+          ((normItem.length > 2 && normSpoken.includes(normItem)) ||
+            (normItemWord.length > 1 && spokenWords.has(normItemWord)));
+
+        const isWordMatch =
+          normActiveWord.length > 0 &&
+          normItemWord.length > 0 &&
+          (normItemWord === normActiveWord ||
+            (normActiveWord.length >= 3 && normItemWord.includes(normActiveWord)) ||
+            (normItemWord.length >= 3 && normActiveWord.includes(normItemWord)));
+
+        if (isWordMatch) {
+          wordSpans.push(span);
+        } else if (isSentenceMatch) {
+          sentenceSpans.push(span);
+        }
+      }
+
+      textLayerDiv.appendChild(span);
+    });
+
+    if (!hasHighlight) return;
+
+    const boxRect = boxEl.getBoundingClientRect();
+    const blendMode = theme?.id === 'night' ? 'screen' : 'multiply';
+
+    const drawBox = (span, { bg, border, zIndex, mixBlend }) => {
+      const r = span.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const overlay = document.createElement('div');
+      overlay.dataset.lyricBox = '1';
+      overlay.style.position = 'absolute';
+      overlay.style.left = `${r.left - boxRect.left - 2}px`;
+      overlay.style.top = `${r.top - boxRect.top - 1}px`;
+      overlay.style.width = `${r.width + 4}px`;
+      overlay.style.height = `${r.height + 2}px`;
+      overlay.style.backgroundColor = bg;
+      overlay.style.border = border;
+      overlay.style.borderRadius = '3px';
+      overlay.style.pointerEvents = 'none';
+      overlay.style.zIndex = String(zIndex);
+      overlay.style.mixBlendMode = mixBlend;
+      boxEl.appendChild(overlay);
+    };
+
+    sentenceSpans.forEach((span) =>
+      drawBox(span, {
+        bg: 'rgba(254, 240, 138, 0.5)',
+        border: '1px solid rgba(245, 158, 11, 0.35)',
+        zIndex: 20,
+        mixBlend: blendMode,
+      })
+    );
+
+    wordSpans.forEach((span) =>
+      drawBox(span, {
+        bg: 'rgba(251, 146, 60, 0.78)',
+        border: '2px solid #9a3412',
+        zIndex: 45,
+        mixBlend: blendMode,
+      })
+    );
+
+    const focusSpan = wordSpans[0] || sentenceSpans[0];
+    if (focusSpan && boxEl.parentElement) {
+      const container = boxEl.parentElement;
+      const spanRect = focusSpan.getBoundingClientRect();
+      const contRect = container.getBoundingClientRect();
+      if (spanRect.top < contRect.top + 40 || spanRect.bottom > contRect.bottom - 40) {
+        focusSpan.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    return () => {
+      boxEl.querySelectorAll('[data-lyric-box="1"]').forEach((el) => el.remove());
+    };
+  }, [pageTextContent, viewportMeta, activeSpokenText, activeWordText, theme?.id]);
 
   const handleSelectionCheck = () => {
     const selection = window.getSelection();
@@ -389,7 +510,7 @@ export default function PdfPageRenderer({
               )}
             </div>
 
-            <div ref={textLayerRef} className="pdf-text-layer z-20" />
+            <div ref={textLayerRef} className="pdf-text-layer z-30" />
           </div>
         )}
 

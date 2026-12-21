@@ -22,6 +22,148 @@ async function readBookBuffer(fileData) {
   });
 }
 
+function normalizeText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeWord(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+    .trim();
+}
+
+function clearOuterOverlay(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-anant-epub-overlay="1"]').forEach((el) => el.remove());
+}
+
+function renderOuterEpubKaraokeOverlay(container, rendition, activeSpokenText, activeWordText, isNight) {
+  clearOuterOverlay(container);
+
+  const normSpoken = normalizeText(activeSpokenText);
+  const targetWord = normalizeWord(activeWordText);
+  if (!container || !rendition || (!normSpoken && !targetWord)) return;
+
+  try {
+    const containerRect = container.getBoundingClientRect();
+    if (!containerRect.width || !containerRect.height) return;
+
+    const spokenWords = new Set(
+      normSpoken
+        .split(/\s+/)
+        .map(normalizeWord)
+        .filter((w) => w.length > 1)
+    );
+
+    const blendMode = isNight ? 'screen' : 'multiply';
+    const ownerDoc = container.ownerDocument;
+    const overlayLayer = ownerDoc.createElement('div');
+    overlayLayer.dataset.anantEpubOverlay = '1';
+    overlayLayer.style.position = 'absolute';
+    overlayLayer.style.inset = '0';
+    overlayLayer.style.pointerEvents = 'none';
+    overlayLayer.style.zIndex = '40';
+
+    let hasBox = false;
+
+    const addRectBoxes = (iframeRect, range, isActiveWord) => {
+      Array.from(range.getClientRects()).forEach((r) => {
+        if (r.width < 1 || r.height < 1) return;
+        const left = iframeRect.left - containerRect.left + r.left - 2;
+        const top = iframeRect.top - containerRect.top + r.top - 1;
+        const width = r.width + 4;
+        const height = r.height + 2;
+
+        if (
+          left + width < 0 ||
+          top + height < 0 ||
+          left > containerRect.width ||
+          top > containerRect.height
+        ) {
+          return;
+        }
+
+        const box = ownerDoc.createElement('div');
+        box.style.position = 'absolute';
+        box.style.left = `${Math.max(0, left)}px`;
+        box.style.top = `${Math.max(0, top)}px`;
+        box.style.width = `${width}px`;
+        box.style.height = `${height}px`;
+        box.style.borderRadius = '3px';
+        box.style.pointerEvents = 'none';
+
+        if (isActiveWord) {
+          box.style.backgroundColor = 'rgba(251, 146, 60, 0.78)';
+          box.style.border = '2px solid #9a3412';
+          box.style.mixBlendMode = blendMode;
+          box.style.zIndex = '50';
+        } else {
+          box.style.backgroundColor = 'rgba(254, 240, 138, 0.5)';
+          box.style.border = '1px solid rgba(245, 158, 11, 0.35)';
+          box.style.mixBlendMode = blendMode;
+          box.style.zIndex = '20';
+        }
+
+        overlayLayer.appendChild(box);
+        hasBox = true;
+      });
+    };
+
+    rendition.getContents().forEach((contents) => {
+      const doc = contents?.document;
+      const iframe = doc?.defaultView?.frameElement || container.querySelector('iframe');
+      if (!doc?.body || !iframe) return;
+
+      const iframeRect = iframe.getBoundingClientRect();
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+      let node;
+
+      while ((node = walker.nextNode())) {
+        const parentTag = node.parentElement?.tagName;
+        if (!parentTag || ['SCRIPT', 'STYLE'].includes(parentTag)) continue;
+
+        const text = node.nodeValue || '';
+        const normNode = normalizeText(text);
+        const nodeInSentence =
+          normSpoken.length > 3 && normNode.length > 2 && normSpoken.includes(normNode);
+
+        const regex = /[\p{L}\p{N}]+/gu;
+        let match;
+
+        while ((match = regex.exec(text)) !== null) {
+          const tokenNorm = normalizeWord(match[0]);
+          if (!tokenNorm) continue;
+
+          const isWordMatch =
+            targetWord.length > 0 &&
+            (tokenNorm === targetWord ||
+              (targetWord.length >= 3 && tokenNorm.includes(targetWord)) ||
+              (tokenNorm.length >= 3 && targetWord.includes(tokenNorm)));
+
+          const isSentenceWord = nodeInSentence || spokenWords.has(tokenNorm);
+
+          if (!isWordMatch && !isSentenceWord) continue;
+
+          const range = doc.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          addRectBoxes(iframeRect, range, isWordMatch);
+        }
+      }
+    });
+
+    if (hasBox) {
+      container.appendChild(overlayLayer);
+    }
+  } catch {
+    // Safe fallback: never blank EPUB
+  }
+}
+
 export default function EpubPageRenderer({
   fileBlob,
   initialLocation,
@@ -33,12 +175,15 @@ export default function EpubPageRenderer({
   contrast = 100,
   fontSizePercent = 105,
   bionicEnabled = false,
+  activeSpokenText = '',
+  activeWordText = '',
   renditionRef,
   navMode,
   flipDirection,
   currentPageIndex,
 }) {
   const viewerRef = useRef(null);
+  const stageRef = useRef(null);
   const [epubError, setEpubError] = useState('');
   const [isLoadingEpub, setIsLoadingEpub] = useState(true);
 
@@ -121,7 +266,6 @@ export default function EpubPageRenderer({
           height: renderHeight,
           spread: 'none',
           flow: 'paginated',
-          method: 'srcdoc',
         });
 
         renditionRef.current = rendition;
@@ -152,6 +296,7 @@ export default function EpubPageRenderer({
         rendition.on('relocated', (location) => {
           if (mounted) {
             setIsLoadingEpub(false);
+            clearOuterOverlay(stageRef.current);
             if (location?.start?.cfi) {
               onLocationChanged(location.start.cfi);
             }
@@ -181,6 +326,7 @@ export default function EpubPageRenderer({
 
     return () => {
       mounted = false;
+      clearOuterOverlay(stageRef.current);
       try {
         book.destroy();
       } catch {
@@ -212,6 +358,25 @@ export default function EpubPageRenderer({
       applyBionicToDocument(contents.document, bionicEnabled);
     });
   }, [bionicEnabled]);
+
+  useEffect(() => {
+    if (!activeSpokenText && !activeWordText) {
+      clearOuterOverlay(stageRef.current);
+      return;
+    }
+
+    renderOuterEpubKaraokeOverlay(
+      stageRef.current,
+      renditionRef.current,
+      activeSpokenText,
+      activeWordText,
+      theme?.id === 'night'
+    );
+
+    return () => {
+      clearOuterOverlay(stageRef.current);
+    };
+  }, [activeSpokenText, activeWordText, currentPageIndex, theme?.id]);
 
   const foldAnimClass =
     navMode === 'fold3d'
@@ -245,7 +410,7 @@ export default function EpubPageRenderer({
             </div>
           </div>
         ) : (
-          <div className="relative flex-1 min-h-[360px] w-full overflow-hidden">
+          <div ref={stageRef} className="relative flex-1 min-h-[360px] w-full overflow-hidden">
             {isLoadingEpub && (
               <div className="absolute inset-0 flex items-center justify-center text-xs font-semibold opacity-70 pointer-events-none z-10">
                 Opening EPUB chapters...
