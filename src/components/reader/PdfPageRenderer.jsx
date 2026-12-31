@@ -15,6 +15,11 @@ function loadSafariSafePdfJs() {
   pdfjsReadyPromise = new Promise((resolve, reject) => {
     const existing = document.querySelector(`script[src="${PDFJS_CDN_SCRIPT}"]`);
     if (existing) {
+      if (window.pdfjsLib) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER;
+        resolve(window.pdfjsLib);
+        return;
+      }
       existing.addEventListener('load', () => {
         window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER;
         resolve(window.pdfjsLib);
@@ -93,10 +98,20 @@ export default function PdfPageRenderer({
   activeWordText = '',
   theme,
 }) {
+  const scrollContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
   const canvasBoxRef = useRef(null);
   const pdfLibRef = useRef(null);
+
+  const onTotalPagesRef = useRef(onTotalPagesLoaded);
+  const onTocLoadedRef = useRef(onTocLoaded);
+  onTotalPagesRef.current = onTotalPagesLoaded;
+  onTocLoadedRef.current = onTocLoaded;
+
+  const lastRenderedPageRef = useRef(currentPage);
+  const lastRenderedScaleRef = useRef(fontSizeScale);
+
   const [pdfDoc, setPdfDoc] = useState(null);
   const [pageTextContent, setPageTextContent] = useState(null);
   const [viewportMeta, setViewportMeta] = useState(null);
@@ -107,6 +122,8 @@ export default function PdfPageRenderer({
     let active = true;
     let currentDoc = null;
     setPdfError('');
+    setPdfDoc(null);
+    setPageTextContent(null);
 
     async function loadPdf() {
       try {
@@ -131,11 +148,11 @@ export default function PdfPageRenderer({
 
         currentDoc = loaded;
         setPdfDoc(loaded);
-        onTotalPagesLoaded(loaded.numPages);
+        onTotalPagesRef.current?.(loaded.numPages);
 
         try {
           const outline = await loaded.getOutline();
-          if (outline && outline.length > 0 && onTocLoaded) {
+          if (outline && outline.length > 0 && onTocLoadedRef.current) {
             const resolvedChapters = [];
             for (const item of outline) {
               let pageNum = 1;
@@ -157,7 +174,7 @@ export default function PdfPageRenderer({
               });
             }
             if (active && resolvedChapters.length > 0) {
-              onTocLoaded(resolvedChapters);
+              onTocLoadedRef.current(resolvedChapters);
               return;
             }
           }
@@ -165,7 +182,7 @@ export default function PdfPageRenderer({
           // Fallback below
         }
 
-        if (active && onTocLoaded) {
+        if (active && onTocLoadedRef.current) {
           const step = loaded.numPages > 50 ? 15 : 10;
           const fallbackChapters = [];
           for (let p = 1; p <= loaded.numPages; p += step) {
@@ -175,7 +192,7 @@ export default function PdfPageRenderer({
               href: p,
             });
           }
-          onTocLoaded(fallbackChapters);
+          onTocLoadedRef.current(fallbackChapters);
         }
       } catch (err) {
         if (active) {
@@ -203,6 +220,18 @@ export default function PdfPageRenderer({
     let renderTask = null;
     let activePage = null;
 
+    const host = scrollContainerRef.current;
+    const isPageChange = lastRenderedPageRef.current !== currentPage;
+    const isZoomChange = !isPageChange && lastRenderedScaleRef.current !== fontSizeScale;
+
+    const prevAnchor =
+      isZoomChange && host
+        ? {
+            ratioX: (host.scrollLeft + host.clientWidth / 2) / Math.max(1, host.scrollWidth),
+            ratioY: (host.scrollTop + host.clientHeight / 2) / Math.max(1, host.scrollHeight),
+          }
+        : null;
+
     async function renderPage() {
       setRendering(true);
       try {
@@ -211,16 +240,22 @@ export default function PdfPageRenderer({
         if (cancelled) return;
         activePage = page;
 
-        const containerWidth = Math.min(window.innerWidth - 28, 760);
+        const hostWidth = Math.max(260, (host?.clientWidth || window.innerWidth) - 24);
+        const hostHeight = Math.max(320, (host?.clientHeight || window.innerHeight) - 24);
         const unscaledViewport = page.getViewport({ scale: 1 });
-        const scale = (containerWidth / unscaledViewport.width) * fontSizeScale;
+
+        const fitScale = Math.min(
+          hostWidth / unscaledViewport.width,
+          hostHeight / unscaledViewport.height
+        );
+        const scale = Math.max(0.25, Math.min(2.6, fitScale * fontSizeScale));
         const viewport = page.getViewport({ scale });
 
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
         const context = canvas.getContext('2d');
-        const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+        const outputScale = Math.min(window.devicePixelRatio || 1, 1.5);
 
         const cssWidth = Math.floor(viewport.width);
         const cssHeight = Math.floor(viewport.height);
@@ -238,9 +273,13 @@ export default function PdfPageRenderer({
           viewport,
         });
         await renderTask.promise;
+        if (cancelled) return;
 
         const textContent = await page.getTextContent();
         if (cancelled) return;
+
+        lastRenderedPageRef.current = currentPage;
+        lastRenderedScaleRef.current = fontSizeScale;
 
         setViewportMeta({
           cssWidth,
@@ -249,6 +288,22 @@ export default function PdfPageRenderer({
           transform: viewport.transform,
         });
         setPageTextContent(textContent);
+
+        if (host) {
+          requestAnimationFrame(() => {
+            if (isPageChange || fontSizeScale <= 1 || !prevAnchor) {
+              host.scrollLeft = 0;
+              host.scrollTop = 0;
+              return;
+            }
+            const nextMaxX = Math.max(0, host.scrollWidth - host.clientWidth);
+            const nextMaxY = Math.max(0, host.scrollHeight - host.clientHeight);
+            const targetX = prevAnchor.ratioX * host.scrollWidth - host.clientWidth / 2;
+            const targetY = prevAnchor.ratioY * host.scrollHeight - host.clientHeight / 2;
+            host.scrollLeft = Math.max(0, Math.min(nextMaxX, targetX));
+            host.scrollTop = Math.max(0, Math.min(nextMaxY, targetY));
+          });
+        }
       } catch (err) {
         if (!cancelled && err?.name !== 'RenderingCancelledException') {
           setPdfError(err?.message || 'Failed to render PDF page.');
@@ -274,7 +329,6 @@ export default function PdfPageRenderer({
     };
   }, [pdfDoc, currentPage, fontSizeScale]);
 
-  // 3. Sentence + Word Karaoke Highlight Overlay on PDF
   useEffect(() => {
     const textLayerDiv = textLayerRef.current;
     const pdfjsLib = pdfLibRef.current;
@@ -301,14 +355,18 @@ export default function PdfPageRenderer({
     const sentenceSpans = [];
     const wordSpans = [];
 
-    pageTextContent.items.forEach((item, idx) => {
-      if (!item.str) return;
+    const fragment = document.createDocumentFragment();
+    const items = pageTextContent.items || [];
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
+      if (!item.str) continue;
 
       const tx = pdfjsLib.Util.transform(viewportMeta.transform, item.transform);
       const fontHeight = Math.hypot(tx[2], tx[3]);
       const angle = Math.atan2(tx[1], tx[0]);
 
-      const nextItem = pageTextContent.items[idx + 1];
+      const nextItem = items[idx + 1];
       let needsSpace = !item.str.endsWith(' ');
       if (nextItem && nextItem.str && nextItem.str.startsWith(' ')) {
         needsSpace = false;
@@ -362,8 +420,10 @@ export default function PdfPageRenderer({
         }
       }
 
-      textLayerDiv.appendChild(span);
-    });
+      fragment.appendChild(span);
+    }
+
+    textLayerDiv.appendChild(fragment);
 
     if (!hasHighlight) return;
 
@@ -458,71 +518,63 @@ export default function PdfPageRenderer({
 
   return (
     <div
+      ref={scrollContainerRef}
       onMouseUp={handleSelectionCheck}
       onTouchEnd={handleSelectionCheck}
-      className="w-full h-full overflow-auto flex justify-center items-start p-3 sm:p-4 pb-20"
+      className="w-full h-full overflow-auto p-2 sm:p-3"
     >
-      <div
-        ref={pageWrapperRef}
-        className="relative rounded-xl overflow-hidden shadow-2xl border border-black/15 flex flex-col bg-white"
-      >
-        {pdfError ? (
-          <div className="p-6 max-w-sm text-center text-xs text-red-700 bg-red-50">
-            <p className="font-bold mb-1">Could not display PDF page</p>
-            <p className="opacity-80">{pdfError}</p>
-          </div>
-        ) : (
-          <div ref={canvasBoxRef} className="relative min-h-[360px]">
-            <div style={{ filter: getThemeFilter() }}>
-              <canvas ref={canvasRef} className="block max-w-full h-auto" />
-            </div>
-
-            <div className="pointer-events-none absolute inset-0 z-10">
-              {pageHighlights.map((hl) =>
-                (hl.rects || []).map((rect, idx) =>
-                  hl.styleType === 'text-color' ? (
-                    <div
-                      key={`${hl.id}-${idx}`}
-                      style={{
-                        left: `${rect.left}%`,
-                        top: `${rect.top}%`,
-                        width: `${rect.width}%`,
-                        height: `${rect.height}%`,
-                        backgroundColor: hl.color,
-                        mixBlendMode: theme.id === 'night' ? 'multiply' : 'screen',
-                      }}
-                      className="absolute"
-                    />
-                  ) : (
-                    <div
-                      key={`${hl.id}-${idx}`}
-                      style={{
-                        left: `${rect.left}%`,
-                        top: `${rect.top}%`,
-                        width: `${rect.width}%`,
-                        height: `${rect.height}%`,
-                        backgroundColor: `${hl.color}55`,
-                      }}
-                      className="absolute rounded-xs"
-                    />
-                  )
-                )
-              )}
-            </div>
-
-            <div ref={textLayerRef} className="pdf-text-layer z-30" />
-          </div>
-        )}
-
+      <div className="min-h-full flex flex-col justify-center">
         <div
-          style={{ backgroundColor: theme.uiBg, color: theme.text, borderColor: theme.border }}
-          className="px-4 py-1.5 border-t-2 flex items-center justify-between text-[10px] font-bold"
+          ref={pageWrapperRef}
+          className="relative mx-auto rounded-xl overflow-hidden shadow-2xl border border-black/15 flex flex-col bg-white shrink-0"
         >
-          <span>
-            Page {currentPage} {totalPages ? `/ ${totalPages}` : ''}
-          </span>
-          <span className="h-0.5 flex-1 mx-3 bg-current/20 rounded-full" />
-          <span>AnantLibrary</span>
+          {pdfError ? (
+            <div className="p-6 max-w-sm text-center text-xs text-red-700 bg-red-50">
+              <p className="font-bold mb-1">Could not display PDF page</p>
+              <p className="opacity-80">{pdfError}</p>
+            </div>
+          ) : (
+            <div ref={canvasBoxRef} className="relative min-h-[240px]">
+              <div style={{ filter: getThemeFilter() }}>
+                <canvas ref={canvasRef} className="block" />
+              </div>
+
+              <div className="pointer-events-none absolute inset-0 z-10">
+                {pageHighlights.map((hl) =>
+                  (hl.rects || []).map((rect, idx) =>
+                    hl.styleType === 'text-color' ? (
+                      <div
+                        key={`${hl.id}-${idx}`}
+                        style={{
+                          left: `${rect.left}%`,
+                          top: `${rect.top}%`,
+                          width: `${rect.width}%`,
+                          height: `${rect.height}%`,
+                          backgroundColor: hl.color,
+                          mixBlendMode: theme.id === 'night' ? 'multiply' : 'screen',
+                        }}
+                        className="absolute"
+                      />
+                    ) : (
+                      <div
+                        key={`${hl.id}-${idx}`}
+                        style={{
+                          left: `${rect.left}%`,
+                          top: `${rect.top}%`,
+                          width: `${rect.width}%`,
+                          height: `${rect.height}%`,
+                          backgroundColor: `${hl.color}55`,
+                        }}
+                        className="absolute rounded-xs"
+                      />
+                    )
+                  )
+                )}
+              </div>
+
+              <div ref={textLayerRef} className="pdf-text-layer z-30" />
+            </div>
+          )}
         </div>
       </div>
 
