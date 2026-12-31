@@ -46,6 +46,7 @@ export default function PdfPageRenderer({
   theme,
 }) {
   const internalWrapperRef = useRef(null);
+  const scrollContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
   const highlightLayerRef = useRef(null);
@@ -54,6 +55,7 @@ export default function PdfPageRenderer({
   const renderSeqRef = useRef(0);
 
   const [pdfError, setPdfError] = useState('');
+  const [isRendering, setIsRendering] = useState(true);
   const [pageSize, setPageSize] = useState({ width: 0, height: 0 });
   const [selectedRects, setSelectedRects] = useState([]);
 
@@ -69,27 +71,30 @@ export default function PdfPageRenderer({
 
   useEffect(() => {
     let cancelled = false;
+    let objectUrl = '';
 
     async function loadDocument() {
       setPdfError('');
+      setIsRendering(true);
       pdfDocRef.current = null;
 
       if (!fileBlob) {
         setPdfError('PDF file is empty.');
+        setIsRendering(false);
         return;
       }
 
       try {
-        const data =
-          fileBlob instanceof ArrayBuffer
-            ? new Uint8Array(fileBlob)
-            : typeof fileBlob.arrayBuffer === 'function'
-            ? new Uint8Array(await fileBlob.arrayBuffer())
-            : null;
-
-        const loadingTask = data
-          ? pdfjsLib.getDocument({ data })
-          : pdfjsLib.getDocument(URL.createObjectURL(fileBlob));
+        let loadingTask;
+        if (fileBlob instanceof ArrayBuffer) {
+          loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(fileBlob) });
+        } else if (typeof fileBlob.arrayBuffer === 'function') {
+          const buf = await fileBlob.arrayBuffer();
+          loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+        } else {
+          objectUrl = URL.createObjectURL(fileBlob);
+          loadingTask = pdfjsLib.getDocument(objectUrl);
+        }
 
         const doc = await loadingTask.promise;
         if (cancelled) {
@@ -140,6 +145,7 @@ export default function PdfPageRenderer({
       } catch (err) {
         if (!cancelled) {
           setPdfError(err?.message || 'Unable to open PDF.');
+          setIsRendering(false);
         }
       }
     }
@@ -158,6 +164,9 @@ export default function PdfPageRenderer({
       } catch {
         // Ignore
       }
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
       pdfDocRef.current = null;
     };
   }, [fileBlob]);
@@ -172,6 +181,8 @@ export default function PdfPageRenderer({
 
     async function renderPage() {
       try {
+        setIsRendering(true);
+
         if (renderTaskRef.current?.cancel) {
           try {
             renderTaskRef.current.cancel();
@@ -184,9 +195,13 @@ export default function PdfPageRenderer({
         const page = await doc.getPage(safePage);
         if (seq !== renderSeqRef.current) return;
 
-        const hostWidth = wrapperRef.current?.clientWidth || window.innerWidth || 600;
+        const containerWidth =
+          scrollContainerRef.current?.clientWidth ||
+          wrapperRef.current?.clientWidth ||
+          window.innerWidth ||
+          600;
         const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = Math.max(0.5, Math.min(2.2, (hostWidth - 16) / baseViewport.width));
+        const fitScale = Math.max(0.5, Math.min(2.2, (containerWidth - 32) / baseViewport.width));
         const scale = fitScale * Math.max(0.5, Number(fontSizeScale) || 1);
         const viewport = page.getViewport({ scale });
 
@@ -210,6 +225,8 @@ export default function PdfPageRenderer({
         renderTaskRef.current = task;
         await task.promise;
         if (seq !== renderSeqRef.current) return;
+
+        setIsRendering(false);
 
         if (textLayer) {
           textLayer.innerHTML = '';
@@ -252,6 +269,7 @@ export default function PdfPageRenderer({
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException' && seq === renderSeqRef.current) {
           setPdfError(err?.message || 'Unable to render PDF page.');
+          setIsRendering(false);
         }
       }
     }
@@ -323,64 +341,75 @@ export default function PdfPageRenderer({
   }
 
   return (
-    <div className="w-full h-full overflow-auto px-3 sm:px-8 py-4 flex justify-center items-start">
-      <div
-        ref={wrapperRef}
-        onMouseUp={handleMouseUp}
-        onTouchEnd={handleMouseUp}
-        style={{
-          width: pageSize.width ? `${pageSize.width}px` : 'auto',
-          height: pageSize.height ? `${pageSize.height}px` : 'auto',
-          backgroundColor: theme?.pageBg || '#FDFBF7',
-        }}
-        className="relative rounded-xl shadow-md overflow-hidden select-text"
-      >
-        <canvas
-          ref={canvasRef}
-          className="block"
-          style={{ transform: 'translateZ(0)' }}
-        />
-
+    <div
+      ref={scrollContainerRef}
+      className="w-full h-full overflow-auto px-3 sm:px-8 py-4"
+    >
+      <div className="min-h-full w-max min-w-full flex items-center justify-center">
         <div
-          ref={highlightLayerRef}
-          className="pointer-events-none absolute inset-0"
+          ref={wrapperRef}
+          onMouseUp={handleMouseUp}
+          onTouchEnd={handleMouseUp}
+          style={{
+            width: pageSize.width ? `${pageSize.width}px` : 'min(100%, 420px)',
+            height: pageSize.height ? `${pageSize.height}px` : '240px',
+            backgroundColor: theme?.pageBg || '#FDFBF7',
+          }}
+          className="relative mx-auto rounded-xl shadow-md overflow-hidden select-text shrink-0"
         >
-          {(pageHighlights || []).map((hl) =>
-            (hl.rects || []).map((r, idx) => (
-              <div
-                key={`${hl.id}-${idx}`}
-                style={{
-                  left: `${(r.left || 0) * 100}%`,
-                  top: `${(r.top || 0) * 100}%`,
-                  width: `${(r.width || 0) * 100}%`,
-                  height: `${(r.height || 0) * 100}%`,
-                  backgroundColor: hl.color || 'rgba(250, 204, 21, 0.35)',
-                }}
-                className="absolute rounded-[2px] mix-blend-multiply"
-              />
-            ))
-          )}
-          {selectedRects.map((r, idx) =>
-            rectsOverlap(r, { left: 0, top: 0, right: 1, bottom: 1 }) ? (
-              <div
-                key={`sel-${idx}`}
-                style={{
-                  left: `${r.left * 100}%`,
-                  top: `${r.top * 100}%`,
-                  width: `${r.width * 100}%`,
-                  height: `${r.height * 100}%`,
-                  backgroundColor: 'rgba(251, 191, 36, 0.22)',
-                }}
-                className="absolute rounded-[2px]"
-              />
-            ) : null
-          )}
-        </div>
+          <canvas
+            ref={canvasRef}
+            className="block"
+            style={{ transform: 'translateZ(0)' }}
+          />
 
-        <div
-          ref={textLayerRef}
-          className="pdf-text-layer absolute inset-0 select-text"
-        />
+          {isRendering && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/5 text-xs font-mono opacity-70 pointer-events-none">
+              Rendering page...
+            </div>
+          )}
+
+          <div
+            ref={highlightLayerRef}
+            className="pointer-events-none absolute inset-0"
+          >
+            {(pageHighlights || []).map((hl) =>
+              (hl.rects || []).map((r, idx) => (
+                <div
+                  key={`${hl.id}-${idx}`}
+                  style={{
+                    left: `${(r.left || 0) * 100}%`,
+                    top: `${(r.top || 0) * 100}%`,
+                    width: `${(r.width || 0) * 100}%`,
+                    height: `${(r.height || 0) * 100}%`,
+                    backgroundColor: hl.color || 'rgba(250, 204, 21, 0.35)',
+                  }}
+                  className="absolute rounded-[2px] mix-blend-multiply"
+                />
+              ))
+            )}
+            {selectedRects.map((r, idx) =>
+              rectsOverlap(r, { left: 0, top: 0, right: 1, bottom: 1 }) ? (
+                <div
+                  key={`sel-${idx}`}
+                  style={{
+                    left: `${r.left * 100}%`,
+                    top: `${r.top * 100}%`,
+                    width: `${r.width * 100}%`,
+                    height: `${r.height * 100}%`,
+                    backgroundColor: 'rgba(251, 191, 36, 0.22)',
+                  }}
+                  className="absolute rounded-[2px]"
+                />
+              ) : null
+            )}
+          </div>
+
+          <div
+            ref={textLayerRef}
+            className="pdf-text-layer absolute inset-0 select-text"
+          />
+        </div>
       </div>
     </div>
   );
