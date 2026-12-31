@@ -56,6 +56,7 @@ export default function PdfPageRenderer({
 
   const [pdfError, setPdfError] = useState('');
   const [isRendering, setIsRendering] = useState(true);
+  const [docVersion, setDocVersion] = useState(0);
   const [pageSize, setPageSize] = useState({ width: 0, height: 0 });
   const [selectedRects, setSelectedRects] = useState([]);
 
@@ -103,6 +104,7 @@ export default function PdfPageRenderer({
         }
 
         pdfDocRef.current = doc;
+        setDocVersion((v) => v + 1);
         onTotalPagesLoadedRef.current?.(doc.numPages || 0);
 
         try {
@@ -226,8 +228,6 @@ export default function PdfPageRenderer({
         await task.promise;
         if (seq !== renderSeqRef.current) return;
 
-        setIsRendering(false);
-
         if (textLayer) {
           textLayer.innerHTML = '';
           textLayer.style.width = `${cssWidth}px`;
@@ -269,13 +269,16 @@ export default function PdfPageRenderer({
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException' && seq === renderSeqRef.current) {
           setPdfError(err?.message || 'Unable to render PDF page.');
+        }
+      } finally {
+        if (seq === renderSeqRef.current) {
           setIsRendering(false);
         }
       }
     }
 
     renderPage();
-  }, [currentPage, fontSizeScale, fileBlob, wrapperRef]);
+  }, [docVersion, currentPage, fontSizeScale, fileBlob, wrapperRef]);
   const handleMouseUp = () => {
     try {
       const sel = window.getSelection?.();
