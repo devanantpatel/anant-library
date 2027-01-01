@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import { getAllOfflineBooks, saveBookOffline, updateOfflineBook } from './db/offlineDb';
 import { downloadExternalBookBlob } from './services/externalBooksApi';
+import { recordVisitorHit, recordBookOpenEvent } from './services/readingTracker';
 import { SHELF_THEMES } from './config/shelfThemes';
 import { normalizeCategoryLabel } from './config/bookCategories';
 import { useExternalLibraries } from './hooks/useExternalLibraries';
@@ -118,10 +119,19 @@ export default function App() {
   const [statusBanner, setStatusBanner] = useState('');
 
   const deepLinkHandledRef = useRef(false);
+  const lastTrackedVisitKeyRef = useRef('');
 
   const shelfTheme = SHELF_THEMES[shelfThemeId] || SHELF_THEMES.day;
   const userSession = useUserSession();
   const pwa = usePwaInstall();
+
+  useEffect(() => {
+    const actorKey = userSession?.user?.email || 'guest';
+    const visitKey = `${routePath}|${actorKey}`;
+    if (lastTrackedVisitKeyRef.current === visitKey) return;
+    lastTrackedVisitKeyRef.current = visitKey;
+    recordVisitorHit({ user: userSession?.user, path: routePath });
+  }, [routePath, userSession?.user?.email, userSession?.user]);
 
   const tourControls = useMemo(
     () => ({
@@ -365,6 +375,11 @@ export default function App() {
     };
     setShareBook(null);
     setActiveBook(openedBook);
+    recordBookOpenEvent({
+      user: userSession?.user,
+      book: openedBook,
+      source: book?.source || 'offline',
+    });
     await updateOfflineBook(book.id, {
       format: detected,
       lastOpenedAt: openedBook.lastOpenedAt,
@@ -425,6 +440,11 @@ export default function App() {
       setOfflineBooks((prev) => [savedBook, ...prev]);
       setShareBook(null);
       setActiveBook(savedBook);
+      recordBookOpenEvent({
+        user: userSession?.user,
+        book: savedBook,
+        source: catalogItem?.source || activeSection || 'external',
+      });
     } catch (err) {
       showToast(err.message || 'Unable to load book right now.');
     }

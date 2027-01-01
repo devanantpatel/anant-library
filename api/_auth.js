@@ -43,14 +43,14 @@ export function verifyAdminRequest(req) {
 
 export function setAdminCookie(res, token) {
   const isProd = process.env.NODE_ENV === 'production';
-  const cookie = `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${
+  const cookie = `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${
     isProd ? '; Secure' : ''
   }`;
   res.setHeader('Set-Cookie', cookie);
 }
 
 export function clearAdminCookie(res) {
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 export async function verifyGoogleAccessToken(accessToken) {

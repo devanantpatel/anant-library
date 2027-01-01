@@ -84,18 +84,48 @@ const UNSEEN_PALETTE = {
   },
 };
 
-function normalizeCategory(entry) {
-  const raw = String(entry?.category || 'website').toLowerCase();
-  if (raw === 'auth' || raw === 'user' || raw === 'users') return 'users';
-  if (raw === 'storage' || raw === 'telegram' || raw === 'drive') return 'storage';
-  if (raw === 'error' || raw === 'errors') return 'errors';
-  return 'website';
-}
-
 function isErrorOrWarn(entry) {
   const lvl = String(entry?.level || '').toLowerCase();
   const code = Number(entry?.status_code || 0);
   return lvl === 'error' || lvl === 'warn' || lvl === 'warning' || lvl === 'failed' || code >= 400;
+}
+
+function normalizeCategory(entry) {
+  const raw = String(entry?.category || '').toLowerCase();
+  const action = String(entry?.action || '').toUpperCase();
+  const source = String(entry?.source || '').toLowerCase();
+
+  if (
+    raw === 'auth' ||
+    raw === 'user' ||
+    raw === 'users' ||
+    source === 'reader_log' ||
+    action === 'BOOK_OPEN' ||
+    action === 'PAGE_VIEW' ||
+    action === 'READ_HEARTBEAT'
+  ) {
+    return 'users';
+  }
+  if (
+    raw === 'storage' ||
+    raw === 'telegram' ||
+    raw === 'drive' ||
+    source === 'telegram' ||
+    source === 'google_drive' ||
+    action.startsWith('TELEGRAM_') ||
+    action.includes('STORAGE') ||
+    action.includes('BACKUP')
+  ) {
+    return 'storage';
+  }
+  if (raw === 'error' || raw === 'errors' || isErrorOrWarn(entry)) {
+    return 'errors';
+  }
+  return 'website';
+}
+
+function getActorLabel(entry) {
+  return entry?.actor_email || entry?.actor_key || entry?.meta?.actor || 'anonymous';
 }
 
 function getEntrySignature(entry, fallbackIdx = 0) {
@@ -190,7 +220,9 @@ function getSourceIcon(source = '') {
   if (s === 'telegram') return <Send className="w-3.5 h-3.5 text-sky-400 shrink-0" />;
   if (s === 'google_drive') return <Cloud className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
   if (s === 'neon') return <Database className="w-3.5 h-3.5 text-purple-400 shrink-0" />;
-  if (s === 'client') return <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+  if (s === 'reader_log' || s === 'client') {
+    return <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+  }
   return <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />;
 }
 
@@ -491,7 +523,7 @@ export default function AdminLogsTab({
     for (const entry of logs) {
       const cat = normalizeCategory(entry);
       if (map[cat] !== undefined) map[cat] += 1;
-      if (isErrorOrWarn(entry)) map.errors += 1;
+      if (isErrorOrWarn(entry) && cat !== 'errors') map.errors += 1;
     }
     return map;
   }, [logs]);
@@ -504,7 +536,7 @@ export default function AdminLogsTab({
       const lvl = String(entry?.level || 'info').toLowerCase();
 
       if (activeCategory === 'errors') {
-        if (!isErrorOrWarn(entry)) return false;
+        if (!isErrorOrWarn(entry) && cat !== 'errors') return false;
       } else if (activeCategory !== 'all' && cat !== activeCategory) {
         return false;
       }
@@ -520,7 +552,7 @@ export default function AdminLogsTab({
         entry.action,
         entry.message,
         getReadableHeadline(entry),
-        entry.actor_email,
+        getActorLabel(entry),
         entry.source,
         entry.category,
         entry.level,
@@ -536,7 +568,6 @@ export default function AdminLogsTab({
     });
   }, [logs, activeCategory, storageFilter, levelFilter, search]);
 
-  // Console-style consecutive grouping: group only when 2+ identical entries occur back-to-back
   const groupedLogs = useMemo(() => {
     const orderedEntries = filteredLogs
       .map((entry, i) => ({
@@ -586,7 +617,6 @@ export default function AdminLogsTab({
     return groups;
   }, [filteredLogs]);
 
-  // Baseline on first ever load; afterwards any new entry/sub-row stays unseen until opened
   useEffect(() => {
     if (logs.length === 0) return;
 
@@ -740,7 +770,6 @@ export default function AdminLogsTab({
 
   return (
     <div className="flex flex-col gap-3 h-full min-h-0">
-      {/* Line 1: Clean Category Tabs */}
       <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto flex-nowrap pb-1">
         {CATEGORY_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -773,7 +802,6 @@ export default function AdminLogsTab({
         })}
       </div>
 
-      {/* Line 2: Actions + Search & Filter Icon Buttons */}
       <div className="shrink-0 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap">
           <button
@@ -847,7 +875,7 @@ export default function AdminLogsTab({
             autoFocus
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search user email, action, book, Telegram sync, Drive or error..."
+            placeholder="Search user, guest, action, book, Telegram sync, Drive or error..."
             className="w-full pl-9 pr-8 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
           />
           {search && (
@@ -898,7 +926,6 @@ export default function AdminLogsTab({
         </div>
       )}
 
-      {/* Independent Scrollable Logs List + Left/Right/Up/Down Arrow Scroll Controls */}
       {groupedLogs.length === 0 ? (
         <div className="flex-1 min-h-[240px] p-10 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-center text-center text-xs text-zinc-400">
           {isLoading ? 'Loading activity & storage logs...' : 'No log entries match the selected filter.'}
@@ -971,6 +998,7 @@ export default function AdminLogsTab({
               const unseenCount = groupSigs.filter((s) => !readSigs.has(s)).length;
               const tileRank = getUnseenRank(groupSigs);
               const tilePalette = tileRank >= 0 ? UNSEEN_PALETTE[tileRank] : null;
+              const actorLabel = getActorLabel(entry);
 
               const backendLine = [
                 entry.method,
@@ -1051,7 +1079,7 @@ export default function AdminLogsTab({
 
                         <p className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
                           {backendLine || entry.message || ''}
-                          {entry.actor_email ? ` • User: ${entry.actor_email}` : ''}
+                          {actorLabel !== 'anonymous' ? ` • Actor: ${actorLabel}` : ''}
                         </p>
                       </div>
                     </div>
@@ -1073,7 +1101,7 @@ export default function AdminLogsTab({
                         </div>
                         <div>
                           <span className="text-zinc-500">Actor: </span>
-                          <span className="font-mono">{entry.actor_email || 'anonymous'}</span>
+                          <span className="font-mono">{actorLabel}</span>
                         </div>
                         <div>
                           <span className="text-zinc-500">Backend: </span>
@@ -1134,7 +1162,6 @@ export default function AdminLogsTab({
         </div>
       )}
 
-      {/* Compact Clear Logs Modal */}
       {clearModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3"

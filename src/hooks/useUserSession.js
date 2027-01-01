@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 
 const USER_STORAGE_KEY = 'anant_library_user_profile_v1';
 const TOKEN_STORAGE_KEY = 'anant_library_google_token_v1';
+const ADMIN_TOKEN_STORAGE_KEY = 'anant_library_admin_token_v1';
 
 export function useUserSession() {
   const [user, setUser] = useState(() => {
@@ -19,6 +20,14 @@ export function useUserSession() {
       if (!raw) return '';
       const parsed = JSON.parse(raw);
       return parsed.exp > Date.now() ? parsed.token : '';
+    } catch {
+      return '';
+    }
+  });
+
+  const [adminToken, setAdminToken] = useState(() => {
+    try {
+      return localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || '';
     } catch {
       return '';
     }
@@ -48,21 +57,35 @@ export function useUserSession() {
     }
   }, []);
 
+  const persistAdminToken = useCallback((token) => {
+    const val = token || '';
+    setAdminToken(val);
+    if (val) {
+      localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, val);
+    } else {
+      localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    }
+  }, []);
+
   useEffect(() => {
     if (!user?.email) return;
-    fetch(`/api/user-auth?action=me&email=${encodeURIComponent(user.email)}`)
+    fetch(`/api/user-auth?action=me&email=${encodeURIComponent(user.email)}`, {
+      credentials: 'include',
+    })
       .then(async (res) => {
         const data = await res.json();
         if (res.status === 403 || data.blocked) {
           persistUser(null);
           persistToken('');
+          persistAdminToken('');
           setAuthError('Your account has been blocked by the admin.');
         } else if (res.ok && data.user) {
           persistUser(data.user);
+          if (data.adminToken) persistAdminToken(data.adminToken);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [persistUser, persistToken, persistAdminToken]);
 
   const loginWithEmail = useCallback(
     async ({ email, password }) => {
@@ -71,12 +94,14 @@ export function useUserSession() {
       try {
         const res = await fetch('/api/user-auth', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'email-login', email, password }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Login failed');
         persistUser(data.user);
+        if (data.adminToken) persistAdminToken(data.adminToken);
         return data.user;
       } catch (err) {
         setAuthError(err.message);
@@ -85,7 +110,7 @@ export function useUserSession() {
         setAuthLoading(false);
       }
     },
-    [persistUser]
+    [persistUser, persistAdminToken]
   );
 
   const registerWithEmail = useCallback(
@@ -95,12 +120,14 @@ export function useUserSession() {
       try {
         const res = await fetch('/api/user-auth', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'email-register', full_name, email, password }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Registration failed');
         persistUser(data.user);
+        if (data.adminToken) persistAdminToken(data.adminToken);
         return data.user;
       } catch (err) {
         setAuthError(err.message);
@@ -109,7 +136,7 @@ export function useUserSession() {
         setAuthLoading(false);
       }
     },
-    [persistUser]
+    [persistUser, persistAdminToken]
   );
 
   const signInWithGoogle = useCallback(() => {
@@ -135,6 +162,7 @@ export function useUserSession() {
           persistToken(tokenResponse.access_token, Number(tokenResponse.expires_in || 3500));
           const res = await fetch('/api/user-auth', {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'google-login',
@@ -144,6 +172,7 @@ export function useUserSession() {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Login failed');
           persistUser(data.user);
+          if (data.adminToken) persistAdminToken(data.adminToken);
         } catch (err) {
           setAuthError(err.message);
         } finally {
@@ -153,7 +182,7 @@ export function useUserSession() {
     });
 
     tokenClient.requestAccessToken({ prompt: 'select_account' });
-  }, [persistToken, persistUser]);
+  }, [persistToken, persistUser, persistAdminToken]);
 
   const updateProfile = useCallback(
     async (updates) => {
@@ -163,6 +192,7 @@ export function useUserSession() {
       try {
         const res = await fetch('/api/user-auth', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'update-profile',
@@ -237,12 +267,20 @@ export function useUserSession() {
   const logout = useCallback(() => {
     persistUser(null);
     persistToken('');
+    persistAdminToken('');
     setAuthError('');
-  }, [persistUser, persistToken]);
+    fetch('/api/user-auth', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logout' }),
+    }).catch(() => {});
+  }, [persistUser, persistToken, persistAdminToken]);
 
   return {
     user,
     googleToken,
+    adminToken,
     authLoading,
     authError,
     loginWithEmail,

@@ -12,6 +12,7 @@ import AdminLogsTab from '../components/admin/AdminLogsTab';
 import AdminBookEditorModal from '../components/admin/AdminBookEditorModal';
 import CenterAlertModal from '../components/common/CenterAlertModal';
 import { readClientLogs, clearClientLogs } from '../services/apiLogTracker';
+import { readReadingActivity } from '../services/readingTracker';
 import { normalizeCategoryLabel } from '../config/bookCategories';
 import { useBackNavigation } from '../hooks/useBackNavigation';
 
@@ -49,12 +50,101 @@ const TAB_META = {
   },
   logs: {
     title: 'Logs',
-    subtitle: 'Website activity, user actions & Telegram/Drive storage logs',
+    subtitle: 'Website activity, guest/user reader logs & Telegram/Drive storage logs',
   },
 };
 
+async function safeReadJson(res, fallback = {}) {
+  if (!res) return { ...fallback, _parseError: true, _errorText: 'No response' };
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (!trimmed) return { ...fallback, _parseError: true, _errorText: 'Empty response' };
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    console.error('[AdminDashboardPage] Non-JSON response:', res.url, trimmed.slice(0, 200));
+    return {
+      ...fallback,
+      _parseError: true,
+      _url: res.url,
+      _status: res.status,
+      _errorText: trimmed.slice(0, 240),
+    };
+  }
+}
+
+function buildParseErrorLog(label, data) {
+  return {
+    id: `parse_err_${label}_${Date.now()}`,
+    action: 'API_NON_JSON_RESPONSE',
+    category: 'errors',
+    level: 'error',
+    source: 'client',
+    status_code: data?._status || 200,
+    path: data?._url || label,
+    message: `${label} returned non-JSON payload instead of JSON`,
+    meta: {
+      url: data?._url || label,
+      preview: data?._errorText || '',
+    },
+    created_at: new Date().toISOString(),
+  };
+}
+
+function normalizeReaderActivityRow(row, idx = 0) {
+  const action = String(row?.action || 'PAGE_VIEW');
+  const actor = row?.actor_key || row?.actor || 'Guest-UNKNOWN';
+  const isBookOpen = action === 'BOOK_OPEN';
+  const deviceInfo = [row?.device_type, row?.browser_summary].filter(Boolean).join('/');
+  const bookPart = row?.book_title
+    ? `"${row.book_title}"${row?.book_format ? ` (${String(row.book_format).toUpperCase()})` : ''}`
+    : row?.path || '/';
+
+  return {
+    id: row?.id ? `reader_${row.id}` : `reader_local_${idx}_${row?.created_at || ''}`,
+    action,
+    category: 'user',
+    source: 'reader_log',
+    actor_email: row?.actor_type === 'guest' ? '' : actor,
+    actor_key: actor,
+    actor_type: row?.actor_type || 'guest',
+    session_id: row?.session_id || '',
+    path: row?.path || '/',
+    message: isBookOpen
+      ? `${actor} opened ${bookPart}${deviceInfo ? ` • ${deviceInfo}` : ''}`
+      : `${actor} visited ${row?.path || '/'}${deviceInfo ? ` • ${deviceInfo}` : ''}`,
+    meta: {
+      ...(row?.meta && typeof row.meta === 'object' ? row.meta : {}),
+      actor,
+      actorType: row?.actor_type || 'guest',
+      bookId: row?.book_id || '',
+      bookTitle: row?.book_title || '',
+      format: row?.book_format || '',
+      shelfSource: row?.shelf_source || '',
+      device: row?.device_type || '',
+      browser: row?.browser_summary || '',
+      referrer: row?.referrer || '',
+    },
+    created_at: row?.created_at || new Date().toISOString(),
+  };
+}
+
 export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdated }) {
-  const { user, googleToken, logout, linkUserGoogleDrive } = session || {};
+  const { user, googleToken, adminToken, logout, linkUserGoogleDrive } = session || {};
+
+  const adminFetch = useCallback(
+    (url, options = {}) => {
+      return fetch(url, {
+        ...options,
+        credentials: 'include',
+        headers: {
+          ...(options.headers || {}),
+          ...(adminToken ? { 'x-admin-token': adminToken } : {}),
+        },
+      });
+    },
+    [adminToken]
+  );
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
@@ -62,6 +152,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   const [books, setBooks] = useState([]);
   const [booksTotal, setBooksTotal] = useState(0);
   const [booksPage, setBooksPage] = useState(1);
+  const [booksSummary, setBooksSummary] = useState({ total: 0, approved: 0, pending: 0 });
 
   const [users, setUsers] = useState([]);
   const [storages, setStorages] = useState([]);
@@ -81,62 +172,109 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     setAlertData({ type, title, message });
   }, []);
 
-  const loadBooks = useCallback(async (targetPage = 1, q = '') => {
-    setIsSyncing(true);
-    try {
-      const safeTarget = Math.max(1, Number(targetPage || 1));
-      const params = new URLSearchParams({
-        action: 'all-books',
-        page: String(safeTarget),
-        limit: String(BOOKS_PER_PAGE),
-      });
-      if (q.trim()) params.set('search', q.trim());
+  const loadBooks = useCallback(
+    async (targetPage = 1, q = '') => {
+      setIsSyncing(true);
+      try {
+        const safeTarget = Math.max(1, Number(targetPage || 1));
+        const params = new URLSearchParams({
+          action: 'all-books',
+          page: String(safeTarget),
+          limit: String(BOOKS_PER_PAGE),
+        });
+        if (q.trim()) params.set('search', q.trim());
 
-      const res = await fetch(`/api/admin-operations?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.books)) setBooks(data.books);
-        setBooksTotal(Number(data.total ?? data.books?.length ?? 0));
-        setBooksPage(Number(data.page ?? safeTarget));
+        const res = await adminFetch(`/api/admin-operations?${params.toString()}`);
+        if (res.ok) {
+          const data = await safeReadJson(res, {});
+          if (Array.isArray(data.books)) setBooks(data.books);
+          const totalFromApi = Number(data.total ?? data.books?.length ?? 0);
+          setBooksTotal(totalFromApi);
+          setBooksPage(Number(data.page ?? safeTarget));
+          setBooksSummary({
+            total: totalFromApi,
+            approved: Number(data.approvedCount ?? totalFromApi),
+            pending: Number(data.pendingCount ?? 0),
+          });
+        }
+      } finally {
+        setIsSyncing(false);
       }
-    } finally {
-      setIsSyncing(false);
-    }
-  }, []);
+    },
+    [adminFetch]
+  );
 
   const loadUsers = useCallback(async () => {
-    const res = await fetch('/api/admin-core?action=users');
+    const res = await adminFetch('/api/admin-core?action=users');
     if (res.ok) {
-      const data = await res.json();
+      const data = await safeReadJson(res, {});
       if (Array.isArray(data.users)) setUsers(data.users);
     }
-  }, []);
+  }, [adminFetch]);
 
   const loadStorages = useCallback(async () => {
-    const res = await fetch('/api/admin-operations?action=list-storages');
+    const res = await adminFetch('/api/admin-operations?action=list-storages');
     if (res.ok) {
-      const data = await res.json();
+      const data = await safeReadJson(res, {});
       if (Array.isArray(data.providers)) setStorages(data.providers);
     }
-  }, []);
+  }, [adminFetch]);
 
   const loadLogs = useCallback(async () => {
     setIsLogsLoading(true);
     try {
-      const res = await fetch('/api/admin-operations?action=logs&limit=250');
-      const data = res.ok ? await res.json() : { logs: [] };
-      const dbLogs = Array.isArray(data?.logs) ? data.logs : [];
-      const clientLogs = readClientLogs();
-      const seen = new Set(dbLogs.map((l) => `${l.created_at}|${l.action}|${l.path}`));
-      const merged = [
-        ...dbLogs,
-        ...clientLogs.filter((c) => !seen.has(`${c.created_at}|${c.action}|${c.path}`)),
-      ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      const [opsRes, readerRes] = await Promise.allSettled([
+        adminFetch('/api/admin-operations?action=logs&limit=250'),
+        adminFetch('/api/activity-log?limit=250'),
+      ]);
+
+      const opsData =
+        opsRes.status === 'fulfilled' && opsRes.value.ok
+          ? await safeReadJson(opsRes.value, { logs: [] })
+          : { logs: [] };
+      const readerData =
+        readerRes.status === 'fulfilled' && readerRes.value.ok
+          ? await safeReadJson(readerRes.value, { logs: [] })
+          : { logs: [] };
+
+      const parseErrorLogs = [];
+      if (opsData?._parseError) {
+        parseErrorLogs.push(buildParseErrorLog('admin-operations?action=logs', opsData));
+      }
+      if (readerData?._parseError) {
+        parseErrorLogs.push(buildParseErrorLog('activity-log', readerData));
+      }
+
+      const dbLogs = (Array.isArray(opsData?.logs) ? opsData.logs : []).map((l) => ({
+        ...l,
+        category: l.category || 'system',
+      }));
+      const clientLogs = readClientLogs().map((c) => ({
+        ...c,
+        category: c.category || 'system',
+      }));
+
+      const dbReaderLogs = Array.isArray(readerData?.logs) ? readerData.logs : [];
+      const localReaderLogs = readReadingActivity();
+      const normalizedReaderLogs = [...dbReaderLogs, ...localReaderLogs].map((row, i) =>
+        normalizeReaderActivityRow(row, i)
+      );
+
+      const seen = new Set();
+      const merged = [...parseErrorLogs, ...dbLogs, ...clientLogs, ...normalizedReaderLogs]
+        .filter((item) => {
+          const key = `${item.created_at}|${item.action}|${item.actor_key || item.actor_email || ''}|${item.path || ''}|${item.meta?.bookTitle || ''}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
       setLogs(merged);
     } finally {
       setIsLogsLoading(false);
     }
-  }, []);
+  }, [adminFetch]);
 
   const syncAll = useCallback(async () => {
     setIsSyncing(true);
@@ -184,12 +322,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleUpdateBook = async (payload, successMsg = 'Updated') => {
-    const res = await fetch('/api/admin-operations', {
+    const res = await adminFetch('/api/admin-operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update-book', ...payload }),
     });
-    const data = await res.json();
+    const data = await safeReadJson(res, {});
     if (!res.ok) {
       showAlert('error', 'Update Failed', data.error || 'Could not update book.');
       return;
@@ -201,12 +339,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleDeleteBook = async (bookId, title) => {
-    const res = await fetch('/api/admin-operations', {
+    const res = await adminFetch('/api/admin-operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete-book', bookId }),
     });
-    const data = await res.json();
+    const data = await safeReadJson(res, {});
     if (!res.ok) {
       showAlert('error', 'Delete Failed', data.error || 'Could not delete book.');
       return;
@@ -217,7 +355,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleUpdateUser = async (userId, patch, msg) => {
-    const res = await fetch('/api/admin-core', {
+    const res = await adminFetch('/api/admin-core', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update-user', userId, ...patch }),
@@ -229,7 +367,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleDeleteUser = async (u) => {
-    const res = await fetch('/api/admin-core', {
+    const res = await adminFetch('/api/admin-core', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete-user', userId: u.id, deleteTheirBooks: false }),
@@ -241,7 +379,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleAddStorage = async (payload) => {
-    const res = await fetch('/api/admin-operations', {
+    const res = await adminFetch('/api/admin-operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'add-storage', ...payload }),
@@ -253,7 +391,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleToggleStorage = async (providerId, currentActive) => {
-    const res = await fetch('/api/admin-operations', {
+    const res = await adminFetch('/api/admin-operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -266,7 +404,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleDeleteStorage = async (providerId, name) => {
-    const res = await fetch('/api/admin-operations', {
+    const res = await adminFetch('/api/admin-operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete-storage', providerId }),
@@ -278,12 +416,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   };
 
   const handleDownloadOfflineBackup = async () => {
-    const res = await fetch('/api/admin-core?action=backup-export');
+    const res = await adminFetch('/api/admin-core?action=backup-export');
     if (!res.ok) {
       showAlert('error', 'Export Failed', 'Could not export backup.');
       return;
     }
-    const snapshot = await res.json();
+    const snapshot = await safeReadJson(res, {});
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -299,12 +437,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
     if (!file) return;
     try {
       const snapshot = JSON.parse(await file.text());
-      const res = await fetch('/api/admin-core', {
+      const res = await adminFetch('/api/admin-core', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'backup-restore', snapshot, mode }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, {});
       if (!res.ok) throw new Error(data.error || 'Restore failed');
       showAlert('success', 'Restored', `Restored ${data.restored?.books || 0} books.`);
       await syncAll();
@@ -321,12 +459,12 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
       showAlert('error', 'Google Drive Not Linked', 'Please link Google Drive first.');
       return;
     }
-    const res = await fetch('/api/admin-core?action=backup-export');
+    const res = await adminFetch('/api/admin-core?action=backup-export');
     if (!res.ok) {
       showAlert('error', 'Export Failed', 'Could not export snapshot.');
       return;
     }
-    const snapshot = await res.json();
+    const snapshot = await safeReadJson(res, {});
     const fileName = `AnantLibrary-Backup-${Date.now()}.json`;
     const form = new FormData();
     form.append(
@@ -347,13 +485,13 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
         body: form,
       }
     );
-    const uploaded = await uploadRes.json();
+    const uploaded = await safeReadJson(uploadRes, {});
     if (!uploadRes.ok) {
       showAlert('error', 'Drive Upload Failed', uploaded.error?.message || 'Upload error');
       return;
     }
 
-    await fetch('/api/admin-core', {
+    await adminFetch('/api/admin-core', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -369,18 +507,28 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
   const handleClearLogs = async (rangeOptions = { mode: 'all' }) => {
     clearClientLogs(rangeOptions);
-    await fetch('/api/admin-operations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'clear-logs', ...rangeOptions }),
-    }).catch(() => {});
+    try {
+      localStorage.removeItem('anant_reading_activity_v1');
+    } catch {
+      // Ignore storage errors
+    }
+    await Promise.allSettled([
+      adminFetch('/api/admin-operations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear-logs', ...rangeOptions }),
+      }),
+      adminFetch('/api/activity-log', {
+        method: 'DELETE',
+      }),
+    ]);
     await loadLogs();
     showAlert(
       'success',
       'Logs Deleted',
       rangeOptions?.mode === 'range'
         ? 'Selected date/time range logs deleted.'
-        : 'All audit logs cleared.'
+        : 'All audit & reader logs cleared.'
     );
   };
 
@@ -394,19 +542,24 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   }, [books]);
 
   const stats = useMemo(() => {
-    const approvedBooks = books.filter((b) => b.approval_status === 'approved' && !b.is_hidden).length;
-    const pendingBooks = books.filter((b) => b.approval_status === 'pending').length;
+    const pagePending = books.filter((b) => b.approval_status === 'pending').length;
+    const totalBooksCount = booksSummary.total || booksTotal || books.length;
+    const pendingCount = booksSummary.pending || pagePending;
+    const approvedCount =
+      typeof booksSummary.approved === 'number' && booksSummary.total > 0
+        ? booksSummary.approved
+        : Math.max(0, totalBooksCount - pendingCount);
     const blockedUsers = users.filter((u) => u.status === 'blocked').length;
     const activeStorages = storages.filter((s) => s.is_active).length;
     return {
-      totalBooks: booksTotal || books.length,
-      approvedBooks,
-      pendingBooks,
+      totalBooks: totalBooksCount,
+      approvedBooks: approvedCount,
+      pendingBooks: pendingCount,
       totalUsers: users.length,
       blockedUsers,
       activeStorages,
     };
-  }, [books, booksTotal, users, storages]);
+  }, [books, booksTotal, booksSummary, users, storages]);
 
   const pendingBooks = useMemo(
     () => books.filter((b) => b.approval_status === 'pending'),
@@ -517,6 +670,8 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
               <AdminOverviewTab
                 stats={stats}
                 recentBooks={books}
+                storages={storages}
+                logs={logs}
                 onNavigateTab={handleSelectTab}
                 onEditBook={setEditingBook}
               />
@@ -524,7 +679,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
             {activeTab === 'upload' && (
               <AdminUploadTab
-                session={{ user, googleToken, linkUserGoogleDrive }}
+                session={{ user, googleToken, adminToken, linkUserGoogleDrive }}
                 storages={storages}
                 existingCategories={existingCategories}
                 onUploaded={async (createdBook) => {
@@ -595,7 +750,7 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
 
       <AdminBookEditorModal
         book={editingBook}
-        session={{ user, googleToken }}
+        session={{ user, googleToken, adminToken }}
         existingCategories={existingCategories}
         onClose={() => setEditingBook(null)}
         onSave={handleUpdateBook}

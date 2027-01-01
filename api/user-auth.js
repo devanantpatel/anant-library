@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import { getSql } from './_db.js';
-import { verifyGoogleAccessToken } from './_auth.js';
+import {
+  verifyGoogleAccessToken,
+  createAdminToken,
+  setAdminCookie,
+  clearAdminCookie,
+} from './_auth.js';
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -26,11 +31,32 @@ function sanitizeUser(row) {
   };
 }
 
+function issueAdminSessionIfApplicable(res, userRow) {
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const rowEmail = String(userRow?.email || '').trim().toLowerCase();
+  const isAdmin =
+    userRow?.role === 'admin' || (adminEmail && rowEmail === adminEmail);
+
+  if (isAdmin && rowEmail) {
+    const token = createAdminToken(rowEmail);
+    setAdminCookie(res, token);
+    return token;
+  }
+
+  clearAdminCookie(res);
+  return '';
+}
+
 export default async function handler(req, res) {
   const sql = getSql();
   const action = req.query?.action || req.body?.action;
 
   try {
+    if (req.method === 'POST' && action === 'logout') {
+      clearAdminCookie(res);
+      return res.status(200).json({ ok: true });
+    }
+
     if (req.method === 'POST' && action === 'email-register') {
       const { full_name, email, password } = req.body || {};
       const cleanEmail = String(email || '').trim().toLowerCase();
@@ -58,7 +84,12 @@ export default async function handler(req, res) {
         VALUES (${cleanEmail}, ${uniqueUsername}, ${cleanName}, ${pwdHash}, ${isAdminEmail ? 'admin' : 'user'}, 'active')
         RETURNING *
       `;
-      return res.status(200).json({ user: sanitizeUser(created[0]) });
+      const safeUser = sanitizeUser(created[0]);
+      const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+      return res.status(200).json({
+        user: safeUser,
+        ...(adminToken ? { adminToken } : {}),
+      });
     }
 
     if (req.method === 'POST' && action === 'email-login') {
@@ -88,7 +119,12 @@ export default async function handler(req, res) {
         return res.status(403).json({ error: 'Your account has been blocked by the administrator.' });
       }
 
-      return res.status(200).json({ user: sanitizeUser(user) });
+      const safeUser = sanitizeUser(user);
+      const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+      return res.status(200).json({
+        user: safeUser,
+        ...(adminToken ? { adminToken } : {}),
+      });
     }
 
     if (req.method === 'POST' && action === 'google-login') {
@@ -122,7 +158,12 @@ export default async function handler(req, res) {
           WHERE id = ${user.id}
           RETURNING *
         `;
-        return res.status(200).json({ user: sanitizeUser(updated[0]) });
+        const safeUser = sanitizeUser(updated[0]);
+        const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+        return res.status(200).json({
+          user: safeUser,
+          ...(adminToken ? { adminToken } : {}),
+        });
       }
 
       const baseUsername = googleUser.email
@@ -143,7 +184,13 @@ export default async function handler(req, res) {
         )
         RETURNING *
       `;
-      return res.status(200).json({ user: sanitizeUser(created[0]), isNewUser: true });
+      const safeUser = sanitizeUser(created[0]);
+      const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+      return res.status(200).json({
+        user: safeUser,
+        isNewUser: true,
+        ...(adminToken ? { adminToken } : {}),
+      });
     }
 
     if (req.method === 'GET' && action === 'me') {
@@ -153,9 +200,15 @@ export default async function handler(req, res) {
       const rows = await sql`SELECT * FROM library_users WHERE email = ${email} LIMIT 1`;
       if (rows.length === 0) return res.status(404).json({ error: 'User profile not found' });
       if (rows[0].status === 'blocked') {
+        clearAdminCookie(res);
         return res.status(403).json({ error: 'Account blocked by admin', blocked: true });
       }
-      return res.status(200).json({ user: sanitizeUser(rows[0]) });
+      const safeUser = sanitizeUser(rows[0]);
+      const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+      return res.status(200).json({
+        user: safeUser,
+        ...(adminToken ? { adminToken } : {}),
+      });
     }
 
     if (req.method === 'POST' && action === 'update-profile') {
@@ -240,7 +293,12 @@ export default async function handler(req, res) {
         return res.status(403).json({ error: 'Account blocked or not found' });
       }
 
-      return res.status(200).json({ user: sanitizeUser(updated[0]) });
+      const safeUser = sanitizeUser(updated[0]);
+      const adminToken = issueAdminSessionIfApplicable(res, safeUser);
+      return res.status(200).json({
+        user: safeUser,
+        ...(adminToken ? { adminToken } : {}),
+      });
     }
 
     return res.status(400).json({ error: 'Unknown user-auth action' });
