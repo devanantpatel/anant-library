@@ -13,6 +13,7 @@ import AdminBookEditorModal from '../components/admin/AdminBookEditorModal';
 import CenterAlertModal from '../components/common/CenterAlertModal';
 import { readClientLogs, clearClientLogs } from '../services/apiLogTracker';
 import { normalizeCategoryLabel } from '../config/bookCategories';
+import { useBackNavigation } from '../hooks/useBackNavigation';
 
 const BOOKS_PER_PAGE = 12;
 const SEARCHABLE_TABS = new Set(['books', 'review', 'users']);
@@ -71,6 +72,10 @@ export default function AdminDashboardPage({ session, onNavigate, onCatalogUpdat
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [editingBook, setEditingBook] = useState(null);
   const [alertData, setAlertData] = useState(null);
+
+  useBackNavigation(Boolean(editingBook), () => setEditingBook(null), 'admin-book-editor');
+  useBackNavigation(Boolean(alertData), () => setAlertData(null), 'admin-alert');
+  useBackNavigation(activeTab !== 'dashboard', () => setActiveTab('dashboard'), 'admin-tab');
 
   const showAlert = useCallback((type, title, message) => {
     setAlertData({ type, title, message });

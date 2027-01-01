@@ -6,6 +6,7 @@ import { normalizeCategoryLabel } from './config/bookCategories';
 import { useExternalLibraries } from './hooks/useExternalLibraries';
 import { useAutoCloudSync } from './hooks/useAutoCloudSync';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { useBackNavigation } from './hooks/useBackNavigation';
 import { buildLibraryViewData } from './utils/librarySections';
 import { readBookParamFromUrl, findBookByShareParam } from './utils/bookShare';
 import SplashLoader from './components/common/SplashLoader';
@@ -133,19 +134,40 @@ export default function App() {
 
   const navigate = useCallback((path) => {
     setShareBook(null);
-    window.history.pushState({}, '', path);
+    window.history.pushState(
+      { ...(window.history.state || {}), __anantRoute: path },
+      '',
+      path
+    );
     setRoutePath(path);
     window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
-    const onPop = () => {
+    const onPop = (event) => {
+      if (event?.state?.__anantNavId) return;
       setShareBook(null);
       setRoutePath(window.location.pathname || '/');
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // Mobile / Browser Back navigation stack for layers & non-root routes
+  useBackNavigation(Boolean(activeBook), () => setActiveBook(null), 'reader');
+  useBackNavigation(Boolean(shareBook), () => setShareBook(null), 'share');
+  useBackNavigation(Boolean(settingsBook), () => setSettingsBook(null), 'book-settings');
+  useBackNavigation(isUploadModalOpen, () => setIsUploadModalOpen(false), 'upload-modal');
+  useBackNavigation(isCloudSyncOpen, () => setIsCloudSyncOpen(false), 'cloud-sync');
+  useBackNavigation(isMenuOpen, () => setIsMenuOpen(false), 'drawer');
+  useBackNavigation(
+    routePath !== '/',
+    () => {
+      setShareBook(null);
+      setRoutePath('/');
+    },
+    'route'
+  );
 
   const showToast = (msg) => {
     setStatusBanner(msg);
@@ -434,14 +456,7 @@ export default function App() {
         handleOpenExternalBook(catalogMatch);
       }
     }
-  }, [
-    routePath,
-    showSplash,
-    isCatalogLoading,
-    adminBooks,
-    communityBooks,
-    offlineBooks,
-  ]);
+  }, [routePath, showSplash, isCatalogLoading, adminBooks, communityBooks, offlineBooks]);
 
   if (routePath === '/login') {
     return (
@@ -487,12 +502,7 @@ export default function App() {
   }
 
   if (routePath === '/privacy' || routePath === '/terms' || routePath === '/about') {
-    return (
-      <LegalInfoPage
-        activeTab={routePath.replace('/', '')}
-        onNavigate={navigate}
-      />
-    );
+    return <LegalInfoPage activeTab={routePath.replace('/', '')} onNavigate={navigate} />;
   }
 
   if (showSplash) {
