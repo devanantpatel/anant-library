@@ -1,5 +1,13 @@
-import React, { useState, useRef } from 'react';
-import { ChevronDown, ChevronUp, Loader2, Plus, BookOpen } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Plus,
+  BookOpen,
+} from 'lucide-react';
 import BookCard from './BookCard';
 
 function ShelfSectionRow({
@@ -14,12 +22,91 @@ function ShelfSectionRow({
   shelfTheme,
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [canScrollUp, setCanScrollUp] = useState(false);
+  const [canScrollDown, setCanScrollDown] = useState(false);
+
   const sectionRef = useRef(null);
+  const sliderRef = useRef(null);
+  const expandedBoxRef = useRef(null);
 
   const expandedItems =
     typeof onLoadMoreForSection === 'function'
       ? [...books, { __isLoadMoreCard: true, id: `load-more-${categoryTitle}` }]
       : books;
+
+  const updateHorizontalArrows = useCallback(() => {
+    const el = sliderRef.current;
+    if (!el || isExpanded) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(maxScroll > 4 && el.scrollLeft < maxScroll - 4);
+  }, [isExpanded]);
+
+  const updateVerticalArrows = useCallback(() => {
+    const box = expandedBoxRef.current;
+    if (!box || !isExpanded) {
+      setCanScrollUp(false);
+      setCanScrollDown(false);
+      return;
+    }
+    const maxY = Math.ceil(box.scrollHeight - box.clientHeight);
+    const curY = Math.ceil(box.scrollTop);
+    setCanScrollUp(curY > 6);
+    setCanScrollDown(maxY > 6 && curY < maxY - 6);
+  }, [isExpanded]);
+
+  useEffect(() => {
+    const target = isExpanded ? expandedBoxRef.current : sliderRef.current;
+    if (!target) return;
+
+    const sync = () => {
+      if (isExpanded) updateVerticalArrows();
+      else updateHorizontalArrows();
+    };
+
+    const raf = requestAnimationFrame(sync);
+    const timer = setTimeout(sync, 180);
+
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(sync);
+      observer.observe(target);
+    }
+
+    window.addEventListener('resize', sync);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [
+    books.length,
+    isExpanded,
+    typeof onLoadMoreForSection,
+    updateHorizontalArrows,
+    updateVerticalArrows,
+  ]);
+
+  const scrollSlider = (direction) => {
+    const el = sliderRef.current;
+    if (!el) return;
+    const step = Math.max(240, Math.round(el.clientWidth * 0.72));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
+  const scrollExpandedSection = (direction) => {
+    const box = expandedBoxRef.current;
+    if (!box) return;
+    const step = Math.max(220, Math.round(box.clientHeight * 0.72));
+    box.scrollBy({ top: direction * step, behavior: 'smooth' });
+  };
 
   const handleToggleExpand = () => {
     const nextState = !isExpanded;
@@ -100,8 +187,36 @@ function ShelfSectionRow({
           <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
         </div>
       ) : !isExpanded ? (
-        <div>
-          <div className="flex gap-4 sm:gap-5 overflow-x-auto px-3 sm:px-6 pt-1 pb-2.5 items-end min-h-[210px]">
+        <div className="relative">
+          {canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => scrollSlider(-1)}
+              aria-label={`Scroll ${categoryTitle} left`}
+              title="Scroll Left"
+              className="flex items-center justify-center w-9 h-9 rounded-full bg-zinc-900/90 hover:bg-amber-700 text-amber-50 border border-white/20 shadow-lg absolute left-2 top-1/2 -translate-y-1/2 z-20 transition cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+
+          {canScrollRight && (
+            <button
+              type="button"
+              onClick={() => scrollSlider(1)}
+              aria-label={`Scroll ${categoryTitle} right`}
+              title="Scroll Right"
+              className="flex items-center justify-center w-9 h-9 rounded-full bg-zinc-900/90 hover:bg-amber-700 text-amber-50 border border-white/20 shadow-lg absolute right-2 top-1/2 -translate-y-1/2 z-20 transition cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          )}
+
+          <div
+            ref={sliderRef}
+            onScroll={updateHorizontalArrows}
+            className="flex gap-4 sm:gap-5 overflow-x-auto px-3 sm:px-6 pt-1 pb-2.5 items-end min-h-[210px] scroll-smooth"
+          >
             {books.map((book, idx) => (
               <div key={book.id || idx} className="w-28 sm:w-36 shrink-0 relative">
                 {loadingBookId === book.id && (
@@ -138,58 +253,99 @@ function ShelfSectionRow({
           <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
         </div>
       ) : (
-        <div>
-          {Array.from({ length: Math.ceil(expandedItems.length / 4) }).map((_, rowIdx) => {
-            const rowSlice = expandedItems.slice(rowIdx * 4, rowIdx * 4 + 4);
-            return (
-              <div key={rowIdx} className="pt-3">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6 px-3 sm:px-6 pb-2.5 items-end">
-                  {rowSlice.map((item, idx) => {
-                    if (item.__isLoadMoreCard) {
+        <div className="relative">
+          {(canScrollUp || canScrollDown) && (
+            <div className="pointer-events-none sticky top-14 z-30 h-0 flex justify-end pr-3">
+              <div className="pointer-events-auto flex flex-col gap-1.5 pt-2">
+                <button
+                  type="button"
+                  disabled={!canScrollUp}
+                  onClick={() => scrollExpandedSection(-1)}
+                  aria-label={`Scroll ${categoryTitle} up`}
+                  title="Scroll Up"
+                  className={`flex items-center justify-center w-9 h-9 rounded-full bg-zinc-900/95 text-amber-50 border border-white/20 shadow-xl transition ${
+                    canScrollUp
+                      ? 'hover:bg-amber-700 cursor-pointer opacity-100'
+                      : 'opacity-35 cursor-not-allowed'
+                  }`}
+                >
+                  <ChevronUp className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canScrollDown}
+                  onClick={() => scrollExpandedSection(1)}
+                  aria-label={`Scroll ${categoryTitle} down`}
+                  title="Scroll Down"
+                  className={`flex items-center justify-center w-9 h-9 rounded-full bg-zinc-900/95 text-amber-50 border border-white/20 shadow-xl transition ${
+                    canScrollDown
+                      ? 'hover:bg-amber-700 cursor-pointer opacity-100'
+                      : 'opacity-35 cursor-not-allowed'
+                  }`}
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div
+            ref={expandedBoxRef}
+            onScroll={updateVerticalArrows}
+            className="max-h-[420px] overflow-y-auto pr-1"
+          >
+            {Array.from({ length: Math.ceil(expandedItems.length / 4) }).map((_, rowIdx) => {
+              const rowSlice = expandedItems.slice(rowIdx * 4, rowIdx * 4 + 4);
+              return (
+                <div key={rowIdx} className="pt-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6 px-3 sm:px-6 pb-2.5 items-end">
+                    {rowSlice.map((item, idx) => {
+                      if (item.__isLoadMoreCard) {
+                        return (
+                          <div key={item.id} className="flex flex-col items-center">
+                            <button
+                              onClick={onLoadMoreForSection}
+                              disabled={isLoadingMore}
+                              className="w-full aspect-[2/3] max-w-[144px] rounded-xl border-2 border-dashed border-current/25 hover:border-current/50 flex flex-col items-center justify-center gap-2 text-xs font-bold opacity-80 hover:opacity-100 transition cursor-pointer"
+                            >
+                              {isLoadingMore ? (
+                                <Loader2 className="w-5 h-5 animate-spin" />
+                              ) : (
+                                <Plus className="w-6 h-6" />
+                              )}
+                              <span>{isLoadingMore ? 'Fetching...' : 'Load More'}</span>
+                            </button>
+                            <span className="mt-1.5 text-[11px] font-medium opacity-0 select-none">
+                              More
+                            </span>
+                          </div>
+                        );
+                      }
+
                       return (
-                        <div key={item.id} className="flex flex-col items-center">
-                          <button
-                            onClick={onLoadMoreForSection}
-                            disabled={isLoadingMore}
-                            className="w-full aspect-[2/3] max-w-[144px] rounded-xl border-2 border-dashed border-current/25 hover:border-current/50 flex flex-col items-center justify-center gap-2 text-xs font-bold opacity-80 hover:opacity-100 transition cursor-pointer"
-                          >
-                            {isLoadingMore ? (
-                              <Loader2 className="w-5 h-5 animate-spin" />
-                            ) : (
-                              <Plus className="w-6 h-6" />
-                            )}
-                            <span>{isLoadingMore ? 'Fetching...' : 'Load More'}</span>
-                          </button>
-                          <span className="mt-1.5 text-[11px] font-medium opacity-0 select-none">
-                            More
-                          </span>
+                        <div key={item.id || idx} className="relative">
+                          {loadingBookId === item.id && (
+                            <div className="absolute inset-0 z-30 bg-black/75 rounded-lg flex flex-col items-center justify-center text-white text-[10px] font-bold">
+                              <Loader2 className="w-5 h-5 animate-spin mb-1 text-amber-400" />
+                              Opening...
+                            </div>
+                          )}
+                          <BookCard
+                            book={item}
+                            index={rowIdx * 4 + idx}
+                            onOpenBook={onOpenBook}
+                            onOpenBookSettings={onOpenBookSettings}
+                            onShareBook={onShareBook}
+                          />
                         </div>
                       );
-                    }
-
-                    return (
-                      <div key={item.id || idx} className="relative">
-                        {loadingBookId === item.id && (
-                          <div className="absolute inset-0 z-30 bg-black/75 rounded-lg flex flex-col items-center justify-center text-white text-[10px] font-bold">
-                            <Loader2 className="w-5 h-5 animate-spin mb-1 text-amber-400" />
-                            Opening...
-                          </div>
-                        )}
-                        <BookCard
-                          book={item}
-                          index={rowIdx * 4 + idx}
-                          onOpenBook={onOpenBook}
-                          onOpenBookSettings={onOpenBookSettings}
-                          onShareBook={onShareBook}
-                        />
-                      </div>
-                    );
-                  })}
+                    })}
+                  </div>
+                  <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
                 </div>
-                <div style={{ background: shelfTheme.plankBg }} className="h-4 w-full shadow-md" />
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
     </section>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   Edit3,
   Eye,
@@ -13,27 +13,25 @@ import {
 } from 'lucide-react';
 import { normalizeCategoryLabel } from '../../config/bookCategories';
 
-const BOOKS_PER_PAGE = 12;
-
 export default function AdminBooksTab({
-  books,
+  books = [],
+  totalCount = 0,
+  currentPage = 1,
+  pageSize = 12,
   isSyncing = false,
+  onPageChange,
   onEdit,
   onUpdateBook,
   onDeleteBook,
 }) {
-  const [page, setPage] = useState(1);
-
-  useEffect(() => {
-    setPage(1);
-  }, [books.length]);
+  const effectiveTotal = Math.max(totalCount, books.length);
 
   if (books.length === 0) {
     if (isSyncing) {
       return (
         <div className="p-10 text-center text-xs text-amber-300 bg-zinc-900/60 rounded-2xl border border-amber-500/25 flex flex-col items-center justify-center gap-2.5">
           <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
-          <span className="font-semibold">Syncing library books...</span>
+          <span className="font-semibold">Loading page {currentPage} books...</span>
         </div>
       );
     }
@@ -45,10 +43,9 @@ export default function AdminBooksTab({
     );
   }
 
-  const totalPages = Math.max(1, Math.ceil(books.length / BOOKS_PER_PAGE));
-  const safePage = Math.min(page, totalPages);
-  const startIdx = (safePage - 1) * BOOKS_PER_PAGE;
-  const paginatedBooks = books.slice(startIdx, startIdx + BOOKS_PER_PAGE);
+  const totalPages = Math.max(1, Math.ceil(effectiveTotal / pageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIdx = (safePage - 1) * pageSize;
 
   return (
     <div className="space-y-4">
@@ -56,19 +53,19 @@ export default function AdminBooksTab({
         <span>
           Showing <strong className="text-zinc-200">{startIdx + 1}</strong>–
           <strong className="text-zinc-200">
-            {Math.min(startIdx + BOOKS_PER_PAGE, books.length)}
+            {Math.min(startIdx + books.length, effectiveTotal)}
           </strong>{' '}
-          of <strong className="text-zinc-200">{books.length}</strong> books
+          of <strong className="text-zinc-200">{effectiveTotal}</strong> books (Latest to Oldest)
         </span>
         {isSyncing && (
           <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Syncing...
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching page...
           </span>
         )}
       </div>
 
       <div className="space-y-3">
-        {paginatedBooks.map((b) => (
+        {books.map((b) => (
           <div
             key={b.id}
             className={`p-3.5 sm:p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-3.5 transition ${
@@ -106,7 +103,10 @@ export default function AdminBooksTab({
                   )}
                 </div>
                 <p className="text-xs text-zinc-400 truncate mt-0.5">
-                  By <span className="text-zinc-200 font-medium">{b.author || 'Unknown Author'}</span>
+                  By{' '}
+                  <span className="text-zinc-200 font-medium">
+                    {b.author || 'Unknown Author'}
+                  </span>
                 </p>
                 <p className="text-[11px] text-amber-400/85 truncate mt-0.5">
                   {normalizeCategoryLabel(b.category)}
@@ -131,6 +131,7 @@ export default function AdminBooksTab({
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => onEdit(b)}
                   className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
                   title="Edit Book"
@@ -139,6 +140,7 @@ export default function AdminBooksTab({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() =>
                     onUpdateBook(
                       {
@@ -167,6 +169,7 @@ export default function AdminBooksTab({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => onDeleteBook(b.id, b.title)}
                   className="p-2 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-400 transition cursor-pointer"
                   title="Delete Book"
@@ -183,8 +186,8 @@ export default function AdminBooksTab({
         <div className="flex items-center justify-between pt-2 px-1">
           <button
             type="button"
-            disabled={safePage <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={safePage <= 1 || isSyncing}
+            onClick={() => onPageChange?.(safePage - 1)}
             className="px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer hover:bg-zinc-800"
           >
             <ChevronLeft className="w-4 h-4" /> Previous
@@ -197,8 +200,8 @@ export default function AdminBooksTab({
 
           <button
             type="button"
-            disabled={safePage >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={safePage >= totalPages || isSyncing}
+            onClick={() => onPageChange?.(safePage + 1)}
             className="px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold flex items-center gap-1 disabled:opacity-40 cursor-pointer hover:bg-zinc-800"
           >
             Next <ChevronRight className="w-4 h-4" />

@@ -1,7 +1,32 @@
+import { getSql } from './_db.js';
+import { writeAuditLog } from './_logger.js';
+
 const INDEX_HEADER = 'ANANT_LIBRARY_INDEX_V1\n';
+let indexTableReady = false;
+
+async function ensureTelegramMirrorTable(sql) {
+  if (indexTableReady) return;
+  await sql`
+    CREATE TABLE IF NOT EXISTS telegram_catalog_index (
+      id TEXT PRIMARY KEY,
+      message_id BIGINT,
+      file_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT DEFAULT '',
+      category TEXT DEFAULT 'Community Releases',
+      format TEXT DEFAULT 'pdf',
+      cover_url TEXT DEFAULT '',
+      source TEXT DEFAULT 'AnantLibrary',
+      published_at TIMESTAMPTZ,
+      is_forwarded BOOLEAN DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  indexTableReady = true;
+}
 
 function parseFilenameMetadata(fileName) {
-  const base = fileName
+  const base = String(fileName || 'Untitled Book')
     .replace(/\.(pdf|epub)$/i, '')
     .replace(/\[.*?\]|\(.*?\)/g, '')
     .replace(/[_]+/g, ' ')
@@ -11,22 +36,43 @@ function parseFilenameMetadata(fileName) {
   if (base.includes(' - ') || base.includes(' – ')) {
     const parts = base.split(/\s[-–]\s/);
     if (parts.length >= 2) {
-      return {
-        title: parts[0].trim(),
-        author: parts.slice(1).join(' ').trim(),
-      };
+      return { title: parts[0].trim(), author: parts.slice(1).join(' ').trim() };
     }
   }
 
   const byMatch = base.match(/^(.+?)\s+by\s+(.+)$/i);
   if (byMatch) {
-    return {
-      title: byMatch[1].trim(),
-      author: byMatch[2].trim(),
-    };
+    return { title: byMatch[1].trim(), author: byMatch[2].trim() };
   }
 
-  return { title: base, author: '' };
+  return { title: base || 'Untitled Book', author: '' };
+}
+
+function extractForwardInfo(post) {
+  if (!post) return { isForwarded: false, fromTitle: '' };
+  if (post.forward_origin) {
+    const origin = post.forward_origin;
+    if (origin.type === 'channel' && origin.chat?.title) {
+      return { isForwarded: true, fromTitle: origin.chat.title };
+    }
+    if (origin.type === 'user' && origin.sender_user) {
+      const name = [origin.sender_user.first_name, origin.sender_user.last_name]
+        .filter(Boolean)
+        .join(' ');
+      return { isForwarded: true, fromTitle: name };
+    }
+    return { isForwarded: true, fromTitle: origin.sender_user_name || '' };
+  }
+  if (post.forward_from_chat?.title) {
+    return { isForwarded: true, fromTitle: post.forward_from_chat.title };
+  }
+  if (post.forward_from) {
+    const name = [post.forward_from.first_name, post.forward_from.last_name]
+      .filter(Boolean)
+      .join(' ');
+    return { isForwarded: true, fromTitle: name };
+  }
+  return { isForwarded: false, fromTitle: '' };
 }
 
 async function enrichBookMetadata(title, existingAuthor) {
@@ -46,15 +92,31 @@ async function enrichBookMetadata(title, existingAuthor) {
     let category = 'Community Releases';
     if (subjects.some((s) => s.includes('philosophy') || s.includes('stoic'))) {
       category = 'Philosophy';
-    } else if (subjects.some((s) => s.includes('self-help') || s.includes('psychology') || s.includes('habit'))) {
+    } else if (
+      subjects.some(
+        (s) => s.includes('self-help') || s.includes('psychology') || s.includes('habit')
+      )
+    ) {
       category = 'Self Growth';
-    } else if (subjects.some((s) => s.includes('business') || s.includes('finance') || s.includes('economics'))) {
+    } else if (
+      subjects.some(
+        (s) => s.includes('business') || s.includes('finance') || s.includes('economics')
+      )
+    ) {
       category = 'Business & Finance';
-    } else if (subjects.some((s) => s.includes('science') || s.includes('technology') || s.includes('computer'))) {
+    } else if (
+      subjects.some(
+        (s) => s.includes('science') || s.includes('technology') || s.includes('computer')
+      )
+    ) {
       category = 'Science & Tech';
     } else if (subjects.some((s) => s.includes('history') || s.includes('biography'))) {
       category = 'History & Biography';
-    } else if (subjects.some((s) => s.includes('fiction') || s.includes('novel') || s.includes('literature'))) {
+    } else if (
+      subjects.some(
+        (s) => s.includes('fiction') || s.includes('novel') || s.includes('literature')
+      )
+    ) {
       category = 'Fiction & Classics';
     }
 
@@ -68,7 +130,7 @@ async function enrichBookMetadata(title, existingAuthor) {
   }
 }
 
-async function readPinnedIndex(botToken, channelId) {
+async function readPinnedIndexOnce(botToken, channelId) {
   const chatRes = await fetch(
     `https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(channelId)}`
   );
@@ -76,224 +138,331 @@ async function readPinnedIndex(botToken, channelId) {
   if (!chatData.ok) return { pinnedMessageId: null, books: [] };
 
   const pinned = chatData.result?.pinned_message;
+  const pinnedId = pinned?.message_id || null;
   const text = pinned?.text || '';
-  if (!pinned || !text.startsWith(INDEX_HEADER)) {
-    return { pinnedMessageId: null, books: [] };
-  }
 
-  try {
-    const parsed = JSON.parse(text.slice(INDEX_HEADER.length));
-    return {
-      pinnedMessageId: pinned.message_id,
-      books: Array.isArray(parsed) ? parsed : [],
-    };
-  } catch {
-    return { pinnedMessageId: pinned.message_id, books: [] };
+  if (text.startsWith(INDEX_HEADER)) {
+    try {
+      const parsed = JSON.parse(text.slice(INDEX_HEADER.length));
+      return { pinnedMessageId: pinnedId, books: Array.isArray(parsed) ? parsed : [] };
+    } catch {
+      return { pinnedMessageId: pinnedId, books: [] };
+    }
   }
+  return { pinnedMessageId: pinnedId, books: [] };
 }
 
-async function writePinnedIndex(botToken, channelId, pinnedMessageId, booksList) {
-  const compactList = booksList.map((b) => ({
+async function editPinnedIndexIfFits(botToken, channelId, pinnedMessageId, booksList) {
+  if (!pinnedMessageId) return { mode: 'skipped_no_pin', pinnedMessageId: null };
+
+  const compactList = booksList.slice(0, 35).map((b) => ({
     id: b.id,
     m: b.messageId || null,
     f: b.fileId,
-    t: b.title,
-    a: b.author,
-    c: b.category,
-    fmt: b.format,
+    t: String(b.title || '').slice(0, 60),
+    a: String(b.author || '').slice(0, 35),
+    c: String(b.category || '').slice(0, 25),
+    fmt: b.format || 'pdf',
     cov: b.coverUrl || '',
     dt: b.publishedAt || '',
+    fwd: b.isForwarded ? 1 : 0,
   }));
 
   const payloadText = `${INDEX_HEADER}${JSON.stringify(compactList)}`;
-
-  if (pinnedMessageId) {
-    const editRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: channelId,
-        message_id: pinnedMessageId,
-        text: payloadText,
-      }),
-    });
-    const editData = await editRes.json();
-    if (editData.ok) return;
+  if (Buffer.byteLength(payloadText, 'utf8') > 3900) {
+    return { mode: 'skipped_size_limit', pinnedMessageId };
   }
 
-  const sendRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+  const editRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chat_id: channelId,
+      message_id: pinnedMessageId,
       text: payloadText,
-      disable_notification: true,
     }),
   });
-  const sendData = await sendRes.json();
-
-  if (sendData.ok && sendData.result?.message_id) {
-    await fetch(`https://api.telegram.org/bot${botToken}/pinChatMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: channelId,
-        message_id: sendData.result.message_id,
-        disable_notification: true,
-      }),
-    });
-  }
-}
-
-/**
- * Silently verify if a channel message still exists or was deleted by admin
- */
-async function isChannelMessageAlive(botToken, channelId, messageId) {
-  if (!messageId) return true; // Keep legacy entries without messageId
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/setMessageReaction`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: channelId,
-        message_id: messageId,
-        reaction: [],
-      }),
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      const desc = (data.description || '').toLowerCase();
-      if (desc.includes('not found') || desc.includes('invalid') || desc.includes('deleted')) {
-        return false; // Message was deleted from Telegram channel
-      }
-    }
-    return true;
-  } catch {
-    return true; // Do not accidentally delete on temporary network hiccups
-  }
+  const editData = await editRes.json();
+  return {
+    mode: editData.ok ? 'edited_existing_pin' : 'edit_failed',
+    pinnedMessageId,
+  };
 }
 
 export default async function handler(req, res) {
+  const startedAt = Date.now();
   const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-  const CHANNEL_ID = String(process.env.TELEGRAM_CHANNEL_ID || '');
+  const CHANNEL_ID = String(process.env.TELEGRAM_CHANNEL_ID || '').trim();
+  const pruneDeleted = String(req.query?.prune || '').toLowerCase() === 'true';
 
   if (!BOT_TOKEN || !CHANNEL_ID) {
     return res.status(500).json({ error: 'Missing Telegram server credentials' });
   }
 
   try {
-    // 1. Load permanent saved books from pinned index
-    const { pinnedMessageId, books: savedCompactBooks } = await readPinnedIndex(
-      BOT_TOKEN,
-      CHANNEL_ID
-    );
+    const sql = process.env.DATABASE_URL ? getSql() : null;
+    if (sql) {
+      await ensureTelegramMirrorTable(sql);
+    }
 
     const booksMap = new Map();
-    for (const item of savedCompactBooks) {
-      booksMap.set(item.id, {
-        id: item.id,
-        messageId: item.m || null,
-        fileId: item.f,
-        title: item.t,
-        author: item.a,
-        category: item.c,
-        format: item.fmt || 'pdf',
-        epubUrl: `/api/telegram-file?file_id=${encodeURIComponent(item.f)}`,
-        coverUrl: item.cov || null,
-        source: 'AnantLibrary',
-        publishedAt: item.dt || null,
-      });
+
+    // 1. Load durable mirror from Neon DB first (prevents losing forwarded books)
+    if (sql) {
+      const dbRows = await sql`
+        SELECT * FROM telegram_catalog_index
+        ORDER BY COALESCE(published_at, updated_at) DESC
+      `;
+      for (const row of dbRows) {
+        booksMap.set(row.id, {
+          id: row.id,
+          messageId: row.message_id || null,
+          fileId: row.file_id,
+          title: row.title,
+          author: row.author || 'AnantLibrary Edition',
+          category: row.category || 'Community Releases',
+          format: row.format || 'pdf',
+          epubUrl: `/api/telegram-file?file_id=${encodeURIComponent(row.file_id)}`,
+          coverUrl: row.cover_url || null,
+          source: row.source || 'AnantLibrary',
+          publishedAt: row.published_at ? new Date(row.published_at).toISOString() : null,
+          isForwarded: Boolean(row.is_forwarded),
+        });
+      }
     }
 
-    let indexDirty = false;
+    // 2. Bootstrap from pinned Telegram index if DB mirror is empty
+    const { pinnedMessageId } = await readPinnedIndexOnce(BOT_TOKEN, CHANNEL_ID);
+    if (booksMap.size === 0) {
+      const pinnedData = await readPinnedIndexOnce(BOT_TOKEN, CHANNEL_ID);
+      for (const item of pinnedData.books) {
+        if (!item?.id || !item?.f) continue;
+        booksMap.set(item.id, {
+          id: item.id,
+          messageId: item.m || null,
+          fileId: item.f,
+          title: item.t,
+          author: item.a || 'AnantLibrary Edition',
+          category: item.c || 'Community Releases',
+          format: item.fmt || 'pdf',
+          epubUrl: `/api/telegram-file?file_id=${encodeURIComponent(item.f)}`,
+          coverUrl: item.cov || null,
+          source: 'AnantLibrary',
+          publishedAt: item.dt || null,
+          isForwarded: Boolean(item.fwd),
+        });
+      }
+    }
 
-    // 2. Check recent updates for newly uploaded books
-    const tgRes = await fetch(
-      `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?allowed_updates=["channel_post","edited_channel_post"]&limit=100`
-    );
-    const data = await tgRes.json();
+    // 3. Check webhook & fetch new updates
+    const webhookRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo`);
+    const webhookData = await webhookRes.json();
+    const hasWebhook = Boolean(webhookData?.ok && webhookData?.result?.url);
 
+    let newDocsCount = 0;
+    let forwardedCount = 0;
+    let prunedCount = 0;
     let maxUpdateId = 0;
+    let updatesOk = false;
+    const upsertedBooks = [];
 
-    if (data.ok && Array.isArray(data.result)) {
-      const newDocs = [];
-      for (const update of data.result) {
-        if (update.update_id > maxUpdateId) maxUpdateId = update.update_id;
+    if (!hasWebhook) {
+      const tgRes = await fetch(
+        `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?allowed_updates=["channel_post","edited_channel_post","message","edited_message"]&limit=100`
+      );
+      const data = await tgRes.json();
+      updatesOk = Boolean(data?.ok);
 
-        const post = update.channel_post || update.edited_channel_post;
-        if (!post || String(post.chat?.id) !== CHANNEL_ID) continue;
+      if (data.ok && Array.isArray(data.result)) {
+        const newDocs = [];
+        for (const update of data.result) {
+          if (update.update_id > maxUpdateId) maxUpdateId = update.update_id;
 
-        const doc = post.document;
-        if (!doc) continue;
+          const post =
+            update.channel_post ||
+            update.edited_channel_post ||
+            update.message ||
+            update.edited_message;
+          if (!post) continue;
 
-        const fileName = doc.file_name || '';
-        const isPdf = fileName.toLowerCase().endsWith('.pdf') || doc.mime_type === 'application/pdf';
-        const isEpub = fileName.toLowerCase().endsWith('.epub') || doc.mime_type === 'application/epub+zip';
-        if (!isPdf && !isEpub) continue;
+          const chatId = String(post.chat?.id || '');
+          const isTargetChannel = chatId === CHANNEL_ID;
+          const fwdInfo = extractForwardInfo(post);
 
-        const bookId = `tg_${doc.file_unique_id}`;
-        if (!booksMap.has(bookId)) {
-          newDocs.push({ post, doc, fileName, isPdf, bookId });
-        } else if (!booksMap.get(bookId).messageId && post.message_id) {
-          // Backfill messageId for existing entries
-          booksMap.get(bookId).messageId = post.message_id;
-          indexDirty = true;
+          if (!isTargetChannel && !fwdInfo.isForwarded) continue;
+
+          const doc = post.document;
+          if (!doc) continue;
+
+          const fileName = doc.file_name || '';
+          const isPdf =
+            fileName.toLowerCase().endsWith('.pdf') || doc.mime_type === 'application/pdf';
+          const isEpub =
+            fileName.toLowerCase().endsWith('.epub') ||
+            doc.mime_type === 'application/epub+zip';
+          if (!isPdf && !isEpub) continue;
+
+          const bookId = `tg_${doc.file_unique_id}`;
+          if (!booksMap.has(bookId)) {
+            newDocs.push({ post, doc, fileName, isPdf, bookId, fwdInfo });
+          }
         }
-      }
 
-      if (newDocs.length > 0) {
-        await Promise.all(
-          newDocs.map(async ({ post, doc, fileName, isPdf, bookId }) => {
-            const parsed = parseFilenameMetadata(fileName);
-            const enriched = await enrichBookMetadata(parsed.title, parsed.author);
+        newDocsCount = newDocs.length;
 
-            booksMap.set(bookId, {
-              id: bookId,
-              messageId: post.message_id,
-              fileId: doc.file_id,
-              title: parsed.title,
-              author: enriched?.author || parsed.author || 'AnantLibrary Edition',
-              category: enriched?.category || 'Community Releases',
-              format: isPdf ? 'pdf' : 'epub',
-              epubUrl: `/api/telegram-file?file_id=${encodeURIComponent(doc.file_id)}`,
-              coverUrl: enriched?.coverUrl || null,
-              source: 'AnantLibrary',
-              publishedAt: post.date ? new Date(post.date * 1000).toISOString() : null,
-            });
-          })
-        );
-        indexDirty = true;
+        if (newDocs.length > 0) {
+          await Promise.all(
+            newDocs.map(async ({ post, doc, fileName, isPdf, bookId, fwdInfo }) => {
+              const parsed = parseFilenameMetadata(fileName);
+              const enriched = await enrichBookMetadata(parsed.title, parsed.author);
+              if (fwdInfo.isForwarded) forwardedCount += 1;
+
+              const bookObj = {
+                id: bookId,
+                messageId: String(post.chat?.id) === CHANNEL_ID ? post.message_id : null,
+                fileId: doc.file_id,
+                title: parsed.title,
+                author:
+                  enriched?.author ||
+                  parsed.author ||
+                  fwdInfo.fromTitle ||
+                  'AnantLibrary Edition',
+                category: enriched?.category || 'Community Releases',
+                format: isPdf ? 'pdf' : 'epub',
+                epubUrl: `/api/telegram-file?file_id=${encodeURIComponent(doc.file_id)}`,
+                coverUrl: enriched?.coverUrl || null,
+                source: 'AnantLibrary',
+                publishedAt: post.date ? new Date(post.date * 1000).toISOString() : new Date().toISOString(),
+                isForwarded: fwdInfo.isForwarded,
+              };
+
+              booksMap.set(bookId, bookObj);
+              upsertedBooks.push(bookObj);
+            })
+          );
+        }
       }
     }
 
-    // 3. Automatically prune books whose original message was deleted from Telegram Channel
-    const entries = Array.from(booksMap.entries());
-    await Promise.all(
-      entries.map(async ([bookId, book]) => {
-        if (!book.messageId) return;
-        const alive = await isChannelMessageAlive(BOT_TOKEN, CHANNEL_ID, book.messageId);
-        if (!alive) {
-          booksMap.delete(bookId);
-          indexDirty = true;
+    // 4. Optional explicit prune only when ?prune=true
+    const removedIds = [];
+    if (pruneDeleted) {
+      for (const [bookId, book] of booksMap.entries()) {
+        if (!book.messageId) continue;
+        try {
+          const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/setMessageReaction`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: CHANNEL_ID,
+              message_id: book.messageId,
+              reaction: [],
+            }),
+          });
+          const d = await r.json();
+          const desc = String(d?.description || '').toLowerCase();
+          if (!d?.ok && (desc.includes('not found') || desc.includes('deleted'))) {
+            booksMap.delete(bookId);
+            removedIds.push(bookId);
+            prunedCount += 1;
+          }
+        } catch {
+          // Keep on network hiccup
         }
-      })
-    );
+      }
+    }
 
-    const finalBooks = Array.from(booksMap.values());
+    // 5. Persist mirror to Neon DB
+    if (sql) {
+      for (const b of upsertedBooks) {
+        await sql`
+          INSERT INTO telegram_catalog_index (
+            id, message_id, file_id, title, author, category, format,
+            cover_url, source, published_at, is_forwarded, updated_at
+          )
+          VALUES (
+            ${b.id}, ${b.messageId}, ${b.fileId}, ${b.title}, ${b.author},
+            ${b.category}, ${b.format}, ${b.coverUrl || ''}, ${b.source},
+            ${b.publishedAt}, ${Boolean(b.isForwarded)}, NOW()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            message_id = COALESCE(EXCLUDED.message_id, telegram_catalog_index.message_id),
+            file_id = EXCLUDED.file_id,
+            title = EXCLUDED.title,
+            author = EXCLUDED.author,
+            category = EXCLUDED.category,
+            cover_url = COALESCE(NULLIF(EXCLUDED.cover_url, ''), telegram_catalog_index.cover_url),
+            is_forwarded = EXCLUDED.is_forwarded,
+            updated_at = NOW()
+        `;
+      }
+      for (const delId of removedIds) {
+        await sql`DELETE FROM telegram_catalog_index WHERE id = ${delId}`;
+      }
+    }
 
-    // 4. Sync updated catalog back to Pinned Message & acknowledge processed updates
-    if (indexDirty || (!pinnedMessageId && finalBooks.length > 0)) {
-      await writePinnedIndex(BOT_TOKEN, CHANNEL_ID, pinnedMessageId, finalBooks);
-      if (maxUpdateId > 0) {
+    const orderedBooks = Array.from(booksMap.values()).sort((a, b) => {
+      const ta = new Date(a.publishedAt || 0).getTime() || 0;
+      const tb = new Date(b.publishedAt || 0).getTime() || 0;
+      return tb - ta;
+    });
+
+    // 6. Edit existing pin ONLY when new docs/prunes occurred (no spammy re-pinning)
+    let pinStatus = { mode: 'unchanged', pinnedMessageId };
+    if (newDocsCount > 0 || prunedCount > 0) {
+      pinStatus = await editPinnedIndexIfFits(BOT_TOKEN, CHANNEL_ID, pinnedMessageId, orderedBooks);
+      if (updatesOk && maxUpdateId > 0) {
         await fetch(
           `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=${maxUpdateId + 1}&limit=1`
         );
       }
+
+      await writeAuditLog({
+        category: 'storage',
+        source: 'telegram',
+        level: hasWebhook ? 'warn' : 'info',
+        action: 'TELEGRAM_INDEX_UPDATED',
+        message: `Synced ${orderedBooks.length} books (+${newDocsCount} new, -${prunedCount} removed)`,
+        method: 'GET',
+        path: '/api/telegram-catalog',
+        statusCode: 200,
+        durationMs: Date.now() - startedAt,
+        meta: {
+          hasWebhook,
+          totalBooks: orderedBooks.length,
+          newDocsCount,
+          forwardedCount,
+          prunedCount,
+          pinMode: pinStatus.mode,
+          pinnedMessageId: pinStatus.pinnedMessageId,
+        },
+      });
     }
 
-    res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
-    return res.status(200).json({ books: [...finalBooks].reverse() });
+    res.setHeader('Cache-Control', 's-maxage=20, stale-while-revalidate=40');
+    return res.status(200).json({
+      books: orderedBooks,
+      total: orderedBooks.length,
+      meta: {
+        hasWebhook,
+        newDocsCount,
+        forwardedCount,
+        prunedCount,
+        pinMode: pinStatus.mode,
+      },
+    });
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Failed to sync permanent catalog' });
+    await writeAuditLog({
+      category: 'storage',
+      source: 'telegram',
+      level: 'error',
+      action: 'TELEGRAM_CATALOG_ERROR',
+      message: err?.message || 'Failed to sync Telegram catalog',
+      method: 'GET',
+      path: '/api/telegram-catalog',
+      statusCode: 500,
+      durationMs: Date.now() - startedAt,
+    });
+    return res.status(500).json({ error: err.message || 'Failed to sync Telegram catalog' });
   }
 }

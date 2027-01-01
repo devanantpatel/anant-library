@@ -8,6 +8,7 @@ import {
   HardDrive,
   Users,
   DatabaseBackup,
+  ScrollText,
   LogOut,
   ArrowLeft,
   RefreshCw,
@@ -45,28 +46,28 @@ export default function AdminSidebar({
       id: 'review',
       label: 'Review Queue',
       icon: Clock,
-      badge: counts.pending,
+      badge: counts?.pending ?? 0,
       badgeColor: 'bg-amber-500 text-zinc-950',
     },
     {
       id: 'books',
       label: 'All Books',
       icon: BookOpen,
-      badge: counts.totalBooks,
+      badge: counts?.totalBooks ?? 0,
       badgeColor: 'bg-zinc-800 text-zinc-300',
     },
     {
       id: 'storages',
       label: 'Multi-Storage',
       icon: HardDrive,
-      badge: counts.storages,
+      badge: counts?.storages ?? 0,
       badgeColor: 'bg-zinc-800 text-zinc-300',
     },
     {
       id: 'users',
       label: 'Users Control',
       icon: Users,
-      badge: counts.users,
+      badge: counts?.users ?? 0,
       badgeColor: 'bg-zinc-800 text-zinc-300',
     },
     {
@@ -75,6 +76,7 @@ export default function AdminSidebar({
       icon: DatabaseBackup,
       badge: null,
     },
+   { id: 'logs', label: 'Logs', icon: ScrollText, count: counts?.logs ?? 0 },
   ];
 
   const handleNavClick = (tabId) => {
@@ -198,7 +200,7 @@ export default function AdminSidebar({
                   <Icon className="w-4 h-4 shrink-0" />
                   <span>{item.label}</span>
                 </span>
-                {item.badge !== null && (
+                {item.badge !== null && item.badge !== undefined && (
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                       active ? 'bg-black/25 text-white' : item.badgeColor
